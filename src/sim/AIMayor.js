@@ -99,11 +99,31 @@ export class AIMayor {
           category: 'power',
           label: `⚡ 电网负荷 ${Math.round(mwPct)}% (${sim.powerLoad}/${sim.powerCap}MW)`,
           project: {
-            id: 'build_power', name: '新建发电厂 (+180MW)', tool: '⚡建电厂',
+            id: 'build_power', name: '新建发电厂 (+200MW)', tool: '⚡建电厂',
             reason: `当前负荷 ${sim.powerLoad}/${sim.powerCap}MW 逼近上限`,
             cost: BUILDING_SPECS.S_POWER.cost,
             tiles: [{ x: spot.x, y: spot.y, action: 'building', kind: 'S_POWER' }],
             auditKind: 'power'
+          }
+        });
+      }
+    }
+
+    // ========== 1B. 供水水网诊断 ==========
+    const waterPct = sim.waterCap > 0 ? (sim.waterLoad / sim.waterCap) * 100 : 200;
+    if ((waterPct >= 85 || sim.waterCap < 120 || sim.unwateredCount >= 8) && !onCd('build_water')) {
+      const spot = this._findServiceSpot('water');
+      if (spot) {
+        candidates.push({
+          score: waterPct >= 100 ? 98 : 83,
+          category: 'water',
+          label: `💧 水网负荷 ${Math.round(waterPct)}% (${sim.waterLoad}/${sim.waterCap}m³)`,
+          project: {
+            id: 'build_water', name: '新建河岸水泵站 (+260m³)', tool: '💧建水泵',
+            reason: `当前供水 ${sim.waterLoad}/${sim.waterCap}m³ 紧张，沿河增设取水泵站`,
+            cost: BUILDING_SPECS.S_WATER.cost,
+            tiles: [{ x: spot.x, y: spot.y, action: 'building', kind: 'S_WATER' }],
+            auditKind: 'water'
           }
         });
       }
@@ -292,6 +312,40 @@ export class AIMayor {
       }
     }
 
+    // ========== 4B. 市政公共设施（医院、消防、警署、皇家学院，按人口阶梯建设并严控财政盈余） ==========
+    if (sim.lastCashflow >= 40) {
+      const civicDefs = [
+        { kind: 'S_HOSPITAL', id: 'build_hospital', minPop: 900,  stepPop: 2400, tool: '🏥建医院', name: '新建市立医院',   score: 76 },
+        { kind: 'S_FIRE',     id: 'build_fire',     minPop: 1100, stepPop: 2600, tool: '🚒建消防', name: '新建消防总局',   score: 75 },
+        { kind: 'S_POLICE',   id: 'build_police',   minPop: 1300, stepPop: 2800, tool: '🚓建警署', name: '新建市政警署',   score: 74 },
+        { kind: 'S_SCHOOL',   id: 'build_school',   minPop: 1500, stepPop: 2800, tool: '🎓建学院', name: '新建皇家学院',   score: 73 }
+      ];
+      for (const cd of civicDefs) {
+        const have = sim.buildings.filter(b => b.kind === cd.kind).length;
+        const need = sim.population >= cd.minPop ? Math.min(3, Math.floor(sim.population / cd.stepPop) + 1) : 0;
+        const spec = BUILDING_SPECS[cd.kind];
+        if (have < need && sim.treasury >= spec.cost + 800 && !onCd(cd.id)) {
+          const anchor = { x: (have % 2 === 1 && hasEastBridge) ? 88 : 30, y: 28 };
+          const spot = this._findServiceSpot('service', anchor);
+          if (spot) {
+            candidates.push({
+              score: cd.score,
+              category: 'civic',
+              label: `${cd.tool} 人口达 ${sim.population}，配套${spec.name}`,
+              project: {
+                id: cd.id, name: `${cd.name} (提升全市幸福度)`, tool: cd.tool,
+                reason: `人口突破 ${cd.minPop}，完善欧式市政公共服务配套`,
+                cost: spec.cost,
+                tiles: [{ x: spot.x, y: spot.y, action: 'building', kind: cd.kind }],
+                auditKind: 'service'
+              }
+            });
+            break;
+          }
+        }
+      }
+    }
+
     // ========== 5. 跨河东进战略：西岸成型后架设跨河 6 车道大桥 + 东岸高速互通！ ==========
     if (!hasEastBridge && sim.population >= 1400 && sim.treasury >= 2600 && flow >= 62 && !onCd('east_bridge')) {
       const bridgeY = 28;
@@ -415,7 +469,13 @@ export class AIMayor {
         const adj = sim._findAdjRoad(x, y);
         if (kind !== 'power' && !adj) continue;
         let sc = anchor ? -Math.hypot(x - anchor.x, y - anchor.y) * 2.5 : -Math.hypot(x - 28, y - 28);
-        if (kind === 'power') sc += (x < 16 || x > 44) ? 12 : -15;
+        if (kind === 'power') {
+          sc += (x < 16 || x > 44) ? 12 : -15;
+          if (adj) sc += 25; // 优先贴近道路确保自动并入主电网！
+        } else if (kind === 'water') {
+          const riverDist = Math.abs(x - sim.riverCenterAt(y));
+          sc = -riverDist * 4.5 + (riverDist <= 8.5 ? 40 : 0) - Math.abs(y - 30) * 0.4;
+        }
         if (sc > bestSc) { bestSc = sc; best = { x, y }; }
       }
     }
@@ -478,23 +538,31 @@ export class AIMayor {
             addTile({ x, y: by + step, action: 'road', roadType: 'road2' });
           }
         }
+        let placedPocketPark = false;
         for (let y = by + 1; y < by + step; y++) {
           for (let x = bx + 1; x < bx + step; x++) {
             const onEdge = (x === bx + 1 || x === bx + step - 1 || y === by + 1 || y === by + step - 1);
             if (onEdge && sim.grid[y][x].terrain === 'grass' && !sim.grid[y][x].zone && !sim.buildingMap.has(`${x},${y}`)) {
-              addTile({ x, y, action: 'zone', zone: zoneType });
+              // 住宅街区配 1 格口袋喷泉广场，告别纯混凝土密格子！
+              if (zoneType === 'R' && this.profile.prefersHierarchy && !placedPocketPark && x === bx + Math.floor(step / 2) && y === by + 1) {
+                addTile({ x, y, action: 'building', kind: 'P' });
+                placedPocketPark = true;
+              } else {
+                addTile({ x, y, action: 'zone', zone: zoneType });
+              }
             }
           }
         }
         if (!tiles.length) continue;
 
-        const roadCost = tiles.filter(t => t.action === 'road').reduce((s, t) => s + ROAD_TYPES[t.roadType].cost, 0);
+        const roadCost = tiles.filter(t => t.action === 'road').reduce((s, t) => s + ROAD_TYPES[t.roadType].cost, 0)
+          + (placedPocketPark ? BUILDING_SPECS.P.cost : 0);
         const zName = zoneType === 'R' ? '住宅' : zoneType === 'C' ? '商业' : '工业';
         return {
           id: blockId,
           name: `开拓${isEast ? '东岸新城' : '西岸'}【${zName}街区】(${bx},${by})`,
           tool: zoneType === 'R' ? '🏠划住宅' : zoneType === 'C' ? '🏪划商业' : '🏭划工业',
-          reason: `${zName}需求 ${this.demand[zoneType]}%，${isEast ? '跨河拓展东岸新区' : '有序扩城'}`,
+          reason: `${zName}需求 ${this.demand[zoneType]}%，${isEast ? '跨河拓展东岸新区' : '有序扩城并配口袋广场'}`,
           cost: Math.max(80, Math.round(roadCost)),
           tiles, auditKind: 'expand'
         };
@@ -531,6 +599,10 @@ export class AIMayor {
           const ok = this.sim.powerLoad <= this.sim.powerCap;
           this.lastAudit = ok ? `✅ 复盘有效：【${a.name}】供电恢复充裕` : `❌ 电网仍在过载！`;
           this._log(this.lastAudit, ok ? 'ok' : 'warn');
+        } else if (a.kind === 'water') {
+          const ok = this.sim.waterLoad <= this.sim.waterCap;
+          this.lastAudit = ok ? `✅ 复盘有效：【${a.name}】供水水压恢复充裕` : `❌ 水网供水仍紧张！`;
+          this._log(this.lastAudit, ok ? 'ok' : 'warn');
         }
       }
     }
@@ -549,7 +621,7 @@ export class AIMayor {
           this.buildsDone++;
           this.cooldowns.set(p.id, p.id.startsWith('expand') ? 8 : 26);
           this._log(`🏗️ AI完工：【${p.name}】`, 'ai');
-          if (p.auditKind === 'traffic' || p.auditKind === 'power') {
+          if (p.auditKind === 'traffic' || p.auditKind === 'power' || p.auditKind === 'water') {
             this.pendingAudits.push({ name: p.name, kind: p.auditKind, timer: 15.0, beforeFlow: Math.round(this.sim.trafficFlow) });
           }
           this.project = null; this.phase = 'diagnose'; this.cursor.active = false; this.diagTimer = 1.0;

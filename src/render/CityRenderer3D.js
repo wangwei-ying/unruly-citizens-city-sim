@@ -29,6 +29,7 @@ export class CityRenderer3D {
     this.container = container;
     this.sim = sim;
     this.showHeatmap = false;
+    this.showUtilities = false;
     this.atmosphere = 'day';
     this.usePostFX = true;
     this.elapsed = 0;
@@ -146,15 +147,29 @@ export class CityRenderer3D {
     this.treeGroup = new THREE.Group();
     this.roadGroup = new THREE.Group();
     this.buildingGroup = new THREE.Group();
+    this.cableGroup = new THREE.Group();
+    this.transitGroup = new THREE.Group();
+    this.trainGroup = new THREE.Group();
+    this.metroTrainGroup = new THREE.Group();
+    this.pedGroup = new THREE.Group();
     this.smokeGroup = new THREE.Group();
     this.vehicleGroup = new THREE.Group();
     this.heatGroup = new THREE.Group();
+    this.utilityGroup = new THREE.Group();
     this.blueprintGroup = new THREE.Group();
     this.scene.add(
       this.terrainGroup, this.treeGroup, this.roadGroup,
-      this.buildingGroup, this.smokeGroup, this.vehicleGroup,
-      this.heatGroup, this.blueprintGroup
+      this.buildingGroup, this.cableGroup, this.transitGroup, this.trainGroup,
+      this.metroTrainGroup, this.pedGroup, this.smokeGroup, this.vehicleGroup,
+      this.heatGroup, this.utilityGroup, this.blueprintGroup
     );
+    this._powerCableMat = new THREE.LineBasicMaterial({ color: 0x222933, transparent: true, opacity: 0.85 });
+    this.tlMatEW = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    this.tlMatNS = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    this.trainMeshes = new Map();
+    this.metroMeshes = new Map();
+    this._pedData = [];
+    this._pedInst = null;
 
     this.smokeSources = [];
     this.smokeInst = null;
@@ -540,17 +555,23 @@ export class CityRenderer3D {
       ['photo_slate_albedo', 'jpg', false], ['photo_slate_normal', 'jpg', true],
       ['photo_cobble_albedo', 'jpg', false], ['photo_cobble_normal', 'jpg', true],
       ['road_2lane', 'jpg', false], ['road_4lane', 'jpg', false], ['road_6lane', 'jpg', false],
-      ['road_highway', 'jpg', false], ['road_intersection', 'jpg', false], ['road_roundabout', 'jpg', false]
+      ['road_highway', 'jpg', false], ['road_overpass', 'jpg', false], ['road_ped', 'jpg', false],
+      ['road_intersection', 'jpg', false], ['road_roundabout', 'jpg', false], ['road_rail', 'jpg', false]
     ];
 
     const archModels = [
-      'anno_r1_a', 'anno_r1_b', 'anno_r2_a', 'anno_r2_b',
-      'anno_c1_a', 'anno_c2_a', 'anno_c2_b',
-      'anno_i1_a', 'anno_i1_b',
-      'power_plant', 'depot_trash', 'depot_death', 'depot_bus', 'park',
+      'anno_r1_a', 'anno_r1_b', 'anno_r1_c', 'anno_r1_d',
+      'anno_r2_a', 'anno_r2_b', 'anno_r2_c', 'anno_r2_d',
+      'anno_c1_a', 'anno_c1_b',
+      'anno_c2_a', 'anno_c2_b', 'anno_c2_c',
+      'anno_i1_a', 'anno_i1_b', 'anno_i1_c',
+      'power_plant', 'anno_water_pump', 'anno_pylon',
+      'anno_hospital', 'anno_fire', 'anno_police', 'anno_school',
+      'anno_train_station', 'anno_metro_station',
+      'depot_trash', 'depot_death', 'depot_bus', 'park',
       'anno_tree_oak', 'anno_tree_linden'
     ];
-    const vehModels = ['car_sedan', 'truck_freight', 'bus_transit', 'truck_garbage', 'car_hearse'];
+    const vehModels = ['car_sedan', 'truck_freight', 'bus_transit', 'truck_garbage', 'car_hearse', 'train_loco', 'train_coach'];
 
     const totalAssets = texSpecs.length + archModels.length + vehModels.length;
     let loadedCount = 0;
@@ -779,16 +800,24 @@ export class CityRenderer3D {
   rebuildRoads() {
     this.roadGroup.clear();
     const groups = {
+      road_ped_H: [], road_ped_V: [],
       road2_H: [], road2_V: [],
       road4_H: [], road4_V: [],
       road6_H: [], road6_V: [],
+      overpass_H: [], overpass_V: [],
       highway_H: [], highway_V: [],
       inter: [],
       roundabout: []
     };
     const bridgePillars = [];
+    const overpassPillars = [];
+    const interchanges = [];
+    const highwayGantries = [];
+    const trafficLights = [];
+    const sidewalkStrips = [];
     const lampPosts = [];
     const boulevardTrees = [];
+    const pedWalkTiles = [];
 
     for (let y = 0; y < MAP_H; y++) {
       for (let x = 0; x < MAP_W; x++) {
@@ -796,28 +825,51 @@ export class CityRenderer3D {
         if (!t.roadType) continue;
         const h = this.sim.isRoad(x - 1, y) || this.sim.isRoad(x + 1, y);
         const v = this.sim.isRoad(x, y - 1) || this.sim.isRoad(x, y + 1);
-        const py = t.isBridge ? 0.42 : (t.roadType === 'highway' ? 0.14 : 0.05);
-        if (t.isBridge) bridgePillars.push({ x, y, isV: v && !h });
+        const isV = v && !h;
+        const isOver = t.roadType === 'overpass';
+        const py = t.isInterchange ? 1.15 : isOver ? 1.05 : t.isBridge ? 0.42 : (t.roadType === 'highway' ? 0.14 : 0.05);
+
+        if (t.isInterchange) interchanges.push({ x, y, py });
+        if (t.isBridge && !isOver) bridgePillars.push({ x, y, isV });
+        if (isOver) overpassPillars.push({ x, y, isV });
 
         if (t.isRoundabout) {
           groups.roundabout.push({ x, y, py: py + 0.02 });
-        } else if (h && v && t.roadType !== 'highway') {
+          pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
+        } else if (t.isInterchange) {
+          groups.highway_H.push({ x, y, py });
+        } else if (h && v && t.roadType !== 'highway' && !isOver) {
           groups.inter.push({ x, y, py });
+          if (t.hasLight) trafficLights.push({ x, y, py });
+          pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
         } else {
-          const key = `${t.roadType}_${v && !h ? 'V' : 'H'}`;
+          const key = `${t.roadType}_${isV ? 'V' : 'H'}`;
           if (groups[key]) groups[key].push({ x, y, py });
+
+          // 3D 立体凸起石砌人行道（贴在 2/4/6 车道道路两侧！）
+          if (!t.isBridge && !isOver && t.roadType !== 'highway' && t.roadType !== 'road_ped') {
+            sidewalkStrips.push({ x, y, py, isV });
+            if ((x + y) % 3 === 0) pedWalkTiles.push({ x, y, py, isV, isInter: false });
+          } else if (t.roadType === 'road_ped') {
+            pedWalkTiles.push({ x, y, py, isV, isInter: false, isPed: true });
+          }
+
+          // 洲际高速蓝底白字龙门架指示牌
+          if (t.roadType === 'highway' && !t.isBridge && x % 18 === 10) {
+            highwayGantries.push({ x, y, py });
+          }
+
           // 主干道与跨河石桥：欧式复古路灯 + 林荫行道树！
-          if ((t.lanes >= 2 || t.isBridge) && ((x + y) % 4 === 0)) {
-            lampPosts.push({ x, y, py, isV: v && !h });
-          } else if (!t.isBridge && t.roadType !== 'highway' && t.lanes >= 2 && ((x + y) % 4 === 2)) {
+          if ((t.lanes >= 2 || t.isBridge || t.roadType === 'road_ped') && !isOver && ((x + y) % 4 === 0)) {
+            lampPosts.push({ x, y, py, isV });
+          } else if (!t.isBridge && !isOver && t.roadType !== 'highway' && (t.lanes >= 2 || t.roadType === 'road_ped') && ((x + y) % 4 === 2)) {
             const off = TILE * 0.44;
-            const isV = v && !h;
             boulevardTrees.push({
               x: (x + 0.5) * TILE + (isV ? -off : 0),
-              y: py + 0.06,
+              y: py + 0.08,
               z: (y + 0.5) * TILE + (isV ? 0 : -off),
               rotY: ((x * 13 + y * 29) % 10) * 0.6,
-              s: TILE * 0.68
+              s: TILE * 0.66
             });
           }
         }
@@ -827,9 +879,11 @@ export class CityRenderer3D {
     const rGeo = new THREE.BoxGeometry(TILE + 0.02, 0.11, TILE + 0.02);
     const dummy = new THREE.Object3D();
     const texMap = {
+      road_ped: this.textures.road_ped,
       road2: this.textures.road_2lane,
       road4: this.textures.road_4lane,
       road6: this.textures.road_6lane,
+      overpass: this.textures.road_overpass,
       highway: this.textures.road_highway,
       inter: this.textures.road_intersection,
       roundabout: this.textures.road_roundabout
@@ -837,11 +891,12 @@ export class CityRenderer3D {
 
     for (const [k, list] of Object.entries(groups)) {
       if (!list.length) continue;
-      const base = (k === 'inter' || k === 'roundabout') ? k : k.split('_')[0];
+      const base = (k === 'inter' || k === 'roundabout') ? k : k.replace(/_[HV]$/, '');
       const isV = k.endsWith('_V');
       const mat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: texMap[base] }), this.sharedUniforms);
       const inst = new THREE.InstancedMesh(rGeo, mat, list.length);
       inst.receiveShadow = true;
+      inst.castShadow = (base === 'overpass');
       list.forEach((p, i) => {
         dummy.position.set((p.x + 0.5) * TILE, p.py, (p.y + 0.5) * TILE);
         dummy.rotation.set(0, isV ? Math.PI / 2 : 0, 0);
@@ -852,19 +907,194 @@ export class CityRenderer3D {
       this.roadGroup.add(inst);
     }
 
-    // 欧式大道林荫椴树
+    // 1. 立体凸起欧式花岗岩人行道（每条城市道路双侧高出沥青路面！）
+    if (sidewalkStrips.length) {
+      const swGeo = new THREE.BoxGeometry(TILE + 0.02, 0.08, 0.22);
+      const swInst = new THREE.InstancedMesh(swGeo, this.annoMatLib.AnnoStoneTrim, sidewalkStrips.length * 2);
+      swInst.receiveShadow = true;
+      const off = TILE * 0.445;
+      sidewalkStrips.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        dummy.scale.set(1, 1, 1);
+        if (p.isV) {
+          dummy.rotation.set(0, Math.PI / 2, 0);
+          dummy.position.set(wx - off, p.py + 0.075, wz); dummy.updateMatrix(); swInst.setMatrixAt(i * 2, dummy.matrix);
+          dummy.position.set(wx + off, p.py + 0.075, wz); dummy.updateMatrix(); swInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        } else {
+          dummy.rotation.set(0, 0, 0);
+          dummy.position.set(wx, p.py + 0.075, wz - off); dummy.updateMatrix(); swInst.setMatrixAt(i * 2, dummy.matrix);
+          dummy.position.set(wx, p.py + 0.075, wz + off); dummy.updateMatrix(); swInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        }
+      });
+      this.roadGroup.add(swInst);
+    }
+
+    // 2. 真实 3D 悬臂式红绿灯柱 + 实时红绿同步发光灯珠！
+    if (trafficLights.length) {
+      const poleGeo = new THREE.CylinderGeometry(0.03, 0.045, 1.38, 6);
+      const armGeo = new THREE.BoxGeometry(0.58, 0.045, 0.045);
+      const boxGeo = new THREE.BoxGeometry(0.11, 0.26, 0.11);
+      const bulbGeo = new THREE.SphereGeometry(0.055, 6, 6);
+
+      const n = trafficLights.length;
+      const poleInst = new THREE.InstancedMesh(poleGeo, this.annoMatLib.AnnoIron, n * 2);
+      const armInst = new THREE.InstancedMesh(armGeo, this.annoMatLib.AnnoIron, n * 2);
+      const boxInst = new THREE.InstancedMesh(boxGeo, this.annoMatLib.AnnoIron, n * 2);
+      const bulbEW = new THREE.InstancedMesh(bulbGeo, this.tlMatEW, n);
+      const bulbNS = new THREE.InstancedMesh(bulbGeo, this.tlMatNS, n);
+
+      const cOff = TILE * 0.39;
+      trafficLights.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        dummy.scale.set(1, 1, 1);
+
+        // 对角双灯杆：东南角控东西向，西北角控南北向
+        dummy.rotation.set(0, 0, 0);
+        dummy.position.set(wx + cOff, p.py + 0.72, wz + cOff); dummy.updateMatrix(); poleInst.setMatrixAt(i * 2, dummy.matrix);
+        dummy.position.set(wx + cOff - 0.26, p.py + 1.36, wz + cOff); dummy.updateMatrix(); armInst.setMatrixAt(i * 2, dummy.matrix);
+        dummy.position.set(wx + cOff - 0.48, p.py + 1.28, wz + cOff); dummy.updateMatrix(); boxInst.setMatrixAt(i * 2, dummy.matrix);
+        dummy.position.set(wx + cOff - 0.48, p.py + 1.28, wz + cOff - 0.06); dummy.updateMatrix(); bulbEW.setMatrixAt(i, dummy.matrix);
+
+        dummy.rotation.set(0, Math.PI / 2, 0);
+        dummy.position.set(wx - cOff, p.py + 0.72, wz - cOff); dummy.updateMatrix(); poleInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        dummy.position.set(wx - cOff, p.py + 1.36, wz - cOff + 0.26); dummy.updateMatrix(); armInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        dummy.position.set(wx - cOff, p.py + 1.28, wz - cOff + 0.48); dummy.updateMatrix(); boxInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        dummy.position.set(wx - cOff + 0.06, p.py + 1.28, wz - cOff + 0.48); dummy.updateMatrix(); bulbNS.setMatrixAt(i, dummy.matrix);
+      });
+      this.roadGroup.add(poleInst, armInst, boxInst, bulbEW, bulbNS);
+    }
+
+    // 3. 市区高架立交桥（混凝土高架墩柱 + 两侧防撞护栏 + 跨线高架感！）
+    if (overpassPillars.length) {
+      const pierGeo = new THREE.CylinderGeometry(0.22, 0.28, 1.05, 8);
+      const capGeo = new THREE.BoxGeometry(0.45, 0.18, TILE * 0.88);
+      const wallGeo = new THREE.BoxGeometry(TILE + 0.02, 0.24, 0.12);
+      const pierInst = new THREE.InstancedMesh(pierGeo, this.annoMatLib.AnnoStone, overpassPillars.length);
+      const capInst = new THREE.InstancedMesh(capGeo, this.annoMatLib.AnnoStoneTrim, overpassPillars.length);
+      const wallInst = new THREE.InstancedMesh(wallGeo, this.annoMatLib.AnnoStoneTrim, overpassPillars.length * 2);
+      pierInst.castShadow = true; wallInst.castShadow = true;
+
+      overpassPillars.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        dummy.scale.set(1, 1, 1);
+        dummy.rotation.set(0, p.isV ? Math.PI / 2 : 0, 0);
+        dummy.position.set(wx, 0.48, wz); dummy.updateMatrix(); pierInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, 0.96, wz); dummy.updateMatrix(); capInst.setMatrixAt(i, dummy.matrix);
+
+        const off = TILE * 0.47;
+        if (p.isV) {
+          dummy.rotation.set(0, Math.PI / 2, 0);
+          dummy.position.set(wx - off, 1.18, wz); dummy.updateMatrix(); wallInst.setMatrixAt(i * 2, dummy.matrix);
+          dummy.position.set(wx + off, 1.18, wz); dummy.updateMatrix(); wallInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        } else {
+          dummy.rotation.set(0, 0, 0);
+          dummy.position.set(wx, 1.18, wz - off); dummy.updateMatrix(); wallInst.setMatrixAt(i * 2, dummy.matrix);
+          dummy.position.set(wx, 1.18, wz + off); dummy.updateMatrix(); wallInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        }
+      });
+      this.roadGroup.add(pierInst, capInst, wallInst);
+    }
+
+    // 4. 3D 立体高速互通立交桥（高架桥墩 + 四象限弧形高架上下匝道环 + 蓝色高速指路龙门架！）
+    if (interchanges.length) {
+      const rampMat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: this.textures.road_overpass }), this.sharedUniforms);
+      const signBlueMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.45, metalness: 0.25 });
+      const signWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+
+      for (const ic of interchanges) {
+        const wx = (ic.x + 0.5) * TILE, wz = (ic.y + 0.5) * TILE;
+        const g = new THREE.Group();
+        g.position.set(wx, 0, wz);
+
+        // 主线双跨高架桥面（东西向飞跃地面！）
+        const mainSpan = new THREE.Mesh(new THREE.BoxGeometry(TILE * 3.1, 0.16, TILE * 1.06), rampMat);
+        mainSpan.position.set(0, ic.py, 0);
+        mainSpan.castShadow = true; mainSpan.receiveShadow = true;
+        g.add(mainSpan);
+
+        // 4 根高架混凝土立柱
+        for (const px of [-TILE * 1.1, TILE * 1.1]) {
+          for (const pz of [-TILE * 0.36, TILE * 0.36]) {
+            const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, ic.py, 8), this.annoMatLib.AnnoStone);
+            pier.position.set(px, ic.py * 0.5, pz);
+            pier.castShadow = true;
+            g.add(pier);
+          }
+        }
+
+        // 左右两侧盘旋弧形高架上下匝道（3D 立体互通环！）
+        for (const sx of [-1, 1]) {
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(sx * TILE * 1.55, 0.18, 0.25),
+            new THREE.Vector3(sx * TILE * 1.35, 0.72, TILE * 1.05),
+            new THREE.Vector3(sx * TILE * 0.55, 0.42, TILE * 1.38),
+            new THREE.Vector3(sx * TILE * 0.28, 0.10, TILE * 1.95)
+          ]);
+          const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.28, 6, false), rampMat);
+          tube.scale.set(1, 0.36, 1);
+          tube.castShadow = true; tube.receiveShadow = true;
+          g.add(tube);
+
+          // 匝道支墩
+          const rp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.65, 6), this.annoMatLib.AnnoStone);
+          rp.position.set(sx * TILE * 1.25, 0.32, TILE * 0.98);
+          g.add(rp);
+        }
+
+        // 高速立交蓝色龙门架牌匾
+        const gantryL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.2, 6), this.annoMatLib.AnnoIron);
+        const gantryR = gantryL.clone();
+        gantryL.position.set(TILE * 1.4, ic.py + 0.9, -TILE * 0.56);
+        gantryR.position.set(TILE * 1.4, ic.py + 0.9, TILE * 0.56);
+        const crossBar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.10, TILE * 1.24), this.annoMatLib.AnnoIron);
+        crossBar.position.set(TILE * 1.4, ic.py + 1.95, 0);
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.52, TILE * 0.72), signBlueMat);
+        board.position.set(TILE * 1.4, ic.py + 1.88, 0);
+        const txtLine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, TILE * 0.52), signWhiteMat);
+        txtLine.position.set(TILE * 1.4, ic.py + 1.92, 0);
+        g.add(gantryL, gantryR, crossBar, board, txtLine);
+
+        this.roadGroup.add(g);
+      }
+    }
+
+    // 5. 高速公路沿线龙门指路牌
+    if (highwayGantries.length) {
+      const signBlueMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.42, metalness: 0.25 });
+      const legGeo = new THREE.CylinderGeometry(0.045, 0.055, 1.9, 6);
+      const barGeo = new THREE.BoxGeometry(0.08, 0.09, TILE * 1.15);
+      const boardGeo = new THREE.BoxGeometry(0.09, 0.44, TILE * 0.62);
+
+      const legInst = new THREE.InstancedMesh(legGeo, this.annoMatLib.AnnoIron, highwayGantries.length * 2);
+      const barInst = new THREE.InstancedMesh(barGeo, this.annoMatLib.AnnoIron, highwayGantries.length);
+      const boardInst = new THREE.InstancedMesh(boardGeo, signBlueMat, highwayGantries.length);
+
+      highwayGantries.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.position.set(wx, p.py + 0.95, wz - TILE * 0.52); dummy.updateMatrix(); legInst.setMatrixAt(i * 2, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.95, wz + TILE * 0.52); dummy.updateMatrix(); legInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+        dummy.position.set(wx, p.py + 1.85, wz); dummy.updateMatrix(); barInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 1.78, wz); dummy.updateMatrix(); boardInst.setMatrixAt(i, dummy.matrix);
+      });
+      this.roadGroup.add(legInst, barInst, boardInst);
+    }
+
+    // 6. 欧式大道林荫椴树
     if (boulevardTrees.length) {
       this._addInstancedGLB('anno_tree_linden', boulevardTrees, this.roadGroup);
     }
 
-    // 纪元风 3D 环岛中央石砌喷泉/方尖碑广场！
+    // 7. 纪元风巨型 3D 环岛中央石砌喷泉/方尖碑纪念广场！
     if (groups.roundabout.length) {
-      const curbGeo = new THREE.CylinderGeometry(0.48, 0.54, 0.22, 16);
-      const bushGeo = new THREE.CylinderGeometry(0.38, 0.44, 0.14, 14);
-      const obeliskGeo = new THREE.ConeGeometry(0.14, 0.92, 4);
-      const finialGeo = new THREE.SphereGeometry(0.08, 8, 8);
+      const curbGeo = new THREE.CylinderGeometry(0.56, 0.62, 0.24, 18);
+      const waterGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.08, 16);
+      const bushGeo = new THREE.CylinderGeometry(0.34, 0.40, 0.18, 14);
+      const obeliskGeo = new THREE.ConeGeometry(0.15, 1.05, 4);
+      const finialGeo = new THREE.SphereGeometry(0.09, 8, 8);
 
       const curbInst = new THREE.InstancedMesh(curbGeo, this.annoMatLib.AnnoStoneTrim, groups.roundabout.length);
+      const waterInst = new THREE.InstancedMesh(waterGeo, this.annoMatLib.AnnoWater, groups.roundabout.length);
       const bushInst = new THREE.InstancedMesh(bushGeo, this.annoMatLib.AnnoFoliage, groups.roundabout.length);
       const obeliskInst = new THREE.InstancedMesh(obeliskGeo, this.annoMatLib.AnnoStone, groups.roundabout.length);
       const finialInst = new THREE.InstancedMesh(finialGeo, this.annoMatLib.AnnoGold, groups.roundabout.length);
@@ -874,14 +1104,15 @@ export class CityRenderer3D {
         const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.position.set(wx, p.py + 0.14, wz); dummy.updateMatrix(); curbInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 0.27, wz); dummy.updateMatrix(); bushInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 0.72, wz); dummy.updateMatrix(); obeliskInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 1.22, wz); dummy.updateMatrix(); finialInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.24, wz); dummy.updateMatrix(); waterInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.34, wz); dummy.updateMatrix(); bushInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.85, wz); dummy.updateMatrix(); obeliskInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 1.42, wz); dummy.updateMatrix(); finialInst.setMatrixAt(i, dummy.matrix);
       });
-      this.roadGroup.add(curbInst, bushInst, obeliskInst, finialInst);
+      this.roadGroup.add(curbInst, waterInst, bushInst, obeliskInst, finialInst);
     }
 
-    // 铸铁欧式复古路灯
+    // 8. 铸铁欧式复古路灯
     if (lampPosts.length) {
       const poleGeo = new THREE.CylinderGeometry(0.025, 0.045, 1.4, 6);
       const orbGeo = new THREE.SphereGeometry(0.085, 6, 6);
@@ -899,7 +1130,7 @@ export class CityRenderer3D {
       this.roadGroup.add(poleInst, orbInst);
     }
 
-    // 欧式花岗岩石拱桥墩 + 铸铁护栏
+    // 9. 欧式花岗岩石拱桥墩 + 铸铁护栏
     if (bridgePillars.length) {
       const pGeo = new THREE.BoxGeometry(0.68, 1.30, 0.68);
       const pInst = new THREE.InstancedMesh(pGeo, this.annoMatLib.AnnoStone, bridgePillars.length);
@@ -928,7 +1159,68 @@ export class CityRenderer3D {
       this.roadGroup.add(pInst, railInst);
     }
 
+    this._rebuildPedestrians(pedWalkTiles);
+    if (this.showUtilities) this.syncUtilities();
     this.sim.dirtyRoads = false;
+  }
+
+  _rebuildPedestrians(walkTiles) {
+    this.pedGroup.clear();
+    this._pedData = [];
+    this._pedInst = null;
+    if (!walkTiles.length) return;
+
+    const maxPeds = Math.min(260, walkTiles.length * 2);
+    const step = Math.max(1, Math.floor(walkTiles.length / Math.max(1, maxPeds / 2)));
+    for (let i = 0; i < walkTiles.length && this._pedData.length < maxPeds; i += step) {
+      const p = walkTiles[i];
+      for (const side of [-1, 1]) {
+        if (this._pedData.length >= maxPeds) break;
+        const r = seededRand(p.x, p.y, side + 40);
+        this._pedData.push({
+          cx: (p.x + 0.5) * TILE,
+          cz: (p.y + 0.5) * TILE,
+          py: p.py + 0.16,
+          isV: p.isV,
+          isPed: !!p.isPed,
+          side: side * (p.isPed ? 0.25 * TILE : 0.44 * TILE),
+          phase: r * Math.PI * 2,
+          speed: 0.45 + r * 0.45
+        });
+      }
+    }
+    if (!this._pedData.length) return;
+    const pedGeo = new THREE.CapsuleGeometry(0.055, 0.16, 4, 6);
+    const pedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.05 });
+    const inst = new THREE.InstancedMesh(pedGeo, pedMat, this._pedData.length);
+    const palette = [0x3b82f6, 0xef4444, 0xf59e0b, 0x10b981, 0xe2e8f0, 0x8b5cf6, 0x78350f];
+    const col = new THREE.Color();
+    for (let i = 0; i < this._pedData.length; i++) {
+      col.setHex(palette[i % palette.length]);
+      inst.setColorAt(i, col);
+    }
+    inst.instanceColor.needsUpdate = true;
+    inst.castShadow = true;
+    this._pedInst = inst;
+    this.pedGroup.add(inst);
+  }
+
+  _updatePedestrians(t) {
+    if (!this._pedInst || !this._pedData.length) return;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < this._pedData.length; i++) {
+      const p = this._pedData[i];
+      const walk = Math.sin(t * p.speed + p.phase) * 0.44 * TILE;
+      const bob = Math.abs(Math.sin(t * p.speed * 6.0 + p.phase)) * 0.025;
+      const wx = p.cx + (p.isV ? p.side : walk);
+      const wz = p.cz + (p.isV ? walk : p.side);
+      dummy.position.set(wx, p.py + bob, wz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._pedInst.setMatrixAt(i, dummy.matrix);
+    }
+    this._pedInst.instanceMatrix.needsUpdate = true;
   }
 
   rebuildBuildings() {
@@ -947,12 +1239,25 @@ export class CityRenderer3D {
       const r2 = seededRand(b.x, b.y, 2);
       let modelKey = 'anno_r1_a';
 
-      if (b.kind === 'R1') modelKey = r1 < 0.55 ? 'anno_r1_a' : 'anno_r1_b';
-      else if (b.kind === 'R2') modelKey = r1 < 0.55 ? 'anno_r2_a' : 'anno_r2_b';
-      else if (b.kind === 'C1') modelKey = 'anno_c1_a';
-      else if (b.kind === 'C2') modelKey = r1 < 0.46 ? 'anno_c2_a' : 'anno_c2_b';
-      else if (b.kind === 'I1') modelKey = r1 < 0.58 ? 'anno_i1_a' : 'anno_i1_b';
-      else if (b.kind === 'S_POWER') modelKey = 'power_plant';
+      if (b.kind === 'R1') {
+        modelKey = r1 < 0.27 ? 'anno_r1_a' : r1 < 0.52 ? 'anno_r1_b' : r1 < 0.77 ? 'anno_r1_c' : 'anno_r1_d';
+      } else if (b.kind === 'R2') {
+        modelKey = r1 < 0.27 ? 'anno_r2_a' : r1 < 0.52 ? 'anno_r2_b' : r1 < 0.77 ? 'anno_r2_c' : 'anno_r2_d';
+      } else if (b.kind === 'C1') {
+        modelKey = r1 < 0.54 ? 'anno_c1_a' : 'anno_c1_b';
+      } else if (b.kind === 'C2') {
+        modelKey = r1 < 0.36 ? 'anno_c2_a' : r1 < 0.70 ? 'anno_c2_b' : 'anno_c2_c';
+      } else if (b.kind === 'I1') {
+        modelKey = r1 < 0.38 ? 'anno_i1_a' : r1 < 0.70 ? 'anno_i1_b' : 'anno_i1_c';
+      } else if (b.kind === 'S_POWER') modelKey = 'power_plant';
+      else if (b.kind === 'S_WATER') modelKey = 'anno_water_pump';
+      else if (b.kind === 'S_PYLON') modelKey = 'anno_pylon';
+      else if (b.kind === 'S_TRAIN') modelKey = 'anno_train_station';
+      else if (b.kind === 'S_METRO') modelKey = 'anno_metro_station';
+      else if (b.kind === 'S_HOSPITAL') modelKey = 'anno_hospital';
+      else if (b.kind === 'S_FIRE') modelKey = 'anno_fire';
+      else if (b.kind === 'S_POLICE') modelKey = 'anno_police';
+      else if (b.kind === 'S_SCHOOL') modelKey = 'anno_school';
       else if (b.kind === 'S_TRASH') modelKey = 'depot_trash';
       else if (b.kind === 'S_DEATH') modelKey = 'depot_death';
       else if (b.kind === 'S_BUS') modelKey = 'depot_bus';
@@ -986,8 +1291,62 @@ export class CityRenderer3D {
       this._addInstancedGLB(k, items, this.buildingGroup, this.abandonedMat);
     }
 
+    this._rebuildPowerCables();
     this._rebuildSmokeMesh();
+    if (this.showUtilities) this.syncUtilities();
     this.sim.dirtyBuildings = false;
+  }
+
+  // 真实 3D 架空悬链线高压输电线（连接电厂与高压输电铁塔，跨河跨林可见！）
+  _rebuildPowerCables() {
+    this.cableGroup.clear();
+    const nodes = this.sim.buildings.filter(b => b.kind === 'S_POWER' || b.kind === 'S_PYLON');
+    if (nodes.length < 2) return;
+
+    const verts = [];
+    const segs = 10;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (dist > 10.2) continue;
+        // 避免相邻两座电厂之间重复拉乱线；主要连接 铁塔-铁塔 与 电厂-铁塔
+        if (a.kind === 'S_POWER' && b.kind === 'S_POWER' && dist > 4.5) continue;
+
+        const ax = (a.x + 0.5) * TILE, az = (a.y + 0.5) * TILE;
+        const bx = (b.x + 0.5) * TILE, bz = (b.y + 0.5) * TILE;
+        const ay = (a.kind === 'S_PYLON' ? 1.24 : 0.78) * TILE;
+        const by = (b.kind === 'S_PYLON' ? 1.24 : 0.78) * TILE;
+
+        // 垂直于连线方向的左右横担双导线
+        const dx = bx - ax, dz = bz - az;
+        const len = Math.max(0.01, Math.hypot(dx, dz));
+        const px = (-dz / len) * 0.24 * TILE;
+        const pz = (dx / len) * 0.24 * TILE;
+        const sag = Math.min(1.6, 0.28 + dist * 0.11);
+
+        for (const side of [-1, 1]) {
+          const p0 = new THREE.Vector3(ax + px * side, ay, az + pz * side);
+          const p2 = new THREE.Vector3(bx + px * side, by, bz + pz * side);
+          const mid = new THREE.Vector3(
+            (p0.x + p2.x) * 0.5,
+            Math.min(p0.y, p2.y) - sag,
+            (p0.z + p2.z) * 0.5
+          );
+          const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+          const pts = curve.getPoints(segs);
+          for (let k = 0; k < pts.length - 1; k++) {
+            verts.push(pts[k].x, pts[k].y, pts[k].z, pts[k + 1].x, pts[k + 1].y, pts[k + 1].z);
+          }
+        }
+      }
+    }
+
+    if (!verts.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    const lines = new THREE.LineSegments(geo, this._powerCableMat);
+    this.cableGroup.add(lines);
   }
 
   _rebuildSmokeMesh() {
@@ -1079,7 +1438,7 @@ export class CityRenderer3D {
       else if (v.dir === 'S') { gx = node.x + 0.5 - slot; gz = node.y + v.progress; rotY = -Math.PI / 2; }
       else if (v.dir === 'N') { gx = node.x + 0.5 + slot; gz = node.y + (1 - v.progress); rotY = Math.PI / 2; }
 
-      const py = tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
+      const py = tile.isInterchange ? 1.24 : tile.roadType === 'overpass' ? 1.12 : tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
       g.position.set(gx * TILE, py, gz * TILE);
       g.rotation.y = rotY;
       const br = g.getObjectByName('BrakeLight');
@@ -1093,6 +1452,290 @@ export class CityRenderer3D {
         this.vehicleGroup.remove(mesh);
         this.vehMeshes.delete(id);
       }
+    }
+  }
+
+  // ---------------- 3D 铁路轨道 + 跨河钢铁桁架铁路大桥 + 平交道口 ----------------
+  rebuildTransit() {
+    this.transitGroup.clear();
+    const railsH = [];
+    const railsV = [];
+    const steelBridges = [];
+    const crossings = [];
+
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        const t = this.sim.grid[y][x];
+        if (!t.hasRail) continue;
+        const h = (x > 0 && this.sim.grid[y][x - 1].hasRail) || (x < MAP_W - 1 && this.sim.grid[y][x + 1].hasRail);
+        const v = (y > 0 && this.sim.grid[y - 1][x].hasRail) || (y < MAP_H - 1 && this.sim.grid[y + 1][x].hasRail);
+        const isV = v && !h;
+        const isBridge = t.terrain === 'water';
+        const py = isBridge ? 0.46 : (t.roadType ? 0.115 : 0.06);
+        (isV ? railsV : railsH).push({ x, y, py });
+        if (isBridge) steelBridges.push({ x, y, py, isV });
+        if (t.roadType && !isBridge) crossings.push({ x, y, py, isV });
+      }
+    }
+
+    const dummy = new THREE.Object3D();
+    const trackGeo = new THREE.BoxGeometry(TILE + 0.02, 0.08, TILE * 0.86);
+    const railMat = new THREE.MeshStandardMaterial({ map: this.textures.road_rail, roughness: 0.72, metalness: 0.25 });
+
+    for (const [list, isV] of [[railsH, false], [railsV, true]]) {
+      if (!list.length) continue;
+      const inst = new THREE.InstancedMesh(trackGeo, railMat, list.length);
+      inst.receiveShadow = true;
+      list.forEach((p, i) => {
+        dummy.position.set((p.x + 0.5) * TILE, p.py, (p.y + 0.5) * TILE);
+        dummy.rotation.set(0, isV ? Math.PI / 2 : 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      this.transitGroup.add(inst);
+    }
+
+    // 维多利亚纪元风格【跨河钢铁桁架铁路大桥】！
+    if (steelBridges.length) {
+      const pierGeo = new THREE.BoxGeometry(0.62, 1.35, 0.75);
+      const colGeo = new THREE.BoxGeometry(0.11, 1.25, 0.11);
+      const topGeo = new THREE.BoxGeometry(TILE + 0.04, 0.12, 0.12);
+      const crossGeo = new THREE.BoxGeometry(0.10, 0.10, TILE * 0.92);
+      const n = steelBridges.length;
+
+      const pierInst = new THREE.InstancedMesh(pierGeo, this.annoMatLib.AnnoStone, n);
+      const colInst = new THREE.InstancedMesh(colGeo, this.annoMatLib.AnnoIron, n * 4);
+      const topInst = new THREE.InstancedMesh(topGeo, this.annoMatLib.AnnoIron, n * 2);
+      const crossInst = new THREE.InstancedMesh(crossGeo, this.annoMatLib.AnnoIron, n);
+      colInst.castShadow = true; topInst.castShadow = true;
+
+      steelBridges.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        const rot = p.isV ? Math.PI / 2 : 0;
+        dummy.scale.set(1, 1, 1);
+        dummy.rotation.set(0, rot, 0);
+        dummy.position.set(wx, -0.22, wz); dummy.updateMatrix(); pierInst.setMatrixAt(i, dummy.matrix);
+
+        const off = TILE * 0.44;
+        for (let k = 0; k < 2; k++) {
+          const s = k === 0 ? -off : off;
+          dummy.position.set(wx + (p.isV ? s : -0.45 * TILE), p.py + 0.62, wz + (p.isV ? -0.45 * TILE : s));
+          dummy.updateMatrix(); colInst.setMatrixAt(i * 4 + k * 2, dummy.matrix);
+          dummy.position.set(wx + (p.isV ? s : 0.45 * TILE), p.py + 0.62, wz + (p.isV ? 0.45 * TILE : s));
+          dummy.updateMatrix(); colInst.setMatrixAt(i * 4 + k * 2 + 1, dummy.matrix);
+          dummy.position.set(wx + (p.isV ? s : 0), p.py + 1.24, wz + (p.isV ? 0 : s));
+          dummy.updateMatrix(); topInst.setMatrixAt(i * 2 + k, dummy.matrix);
+        }
+        dummy.position.set(wx, p.py + 1.24, wz); dummy.updateMatrix(); crossInst.setMatrixAt(i, dummy.matrix);
+      });
+      this.transitGroup.add(pierInst, colInst, topInst, crossInst);
+    }
+
+    // 铁路与公路平交道口红白警示柱
+    if (crossings.length) {
+      const postGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.95, 6);
+      const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 });
+      const postInst = new THREE.InstancedMesh(postGeo, redMat, crossings.length * 2);
+      crossings.forEach((p, i) => {
+        const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.position.set(wx - 0.42 * TILE, p.py + 0.45, wz - 0.42 * TILE); dummy.updateMatrix(); postInst.setMatrixAt(i * 2, dummy.matrix);
+        dummy.position.set(wx + 0.42 * TILE, p.py + 0.45, wz + 0.42 * TILE); dummy.updateMatrix(); postInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+      });
+      this.transitGroup.add(postInst);
+    }
+
+    if (this.showUtilities) this.syncUtilities();
+    this.sim.dirtyTransit = false;
+  }
+
+  _sampleTrackPose(path, dist) {
+    const clamped = Math.max(0, Math.min(path.length - 1.001, dist));
+    const idx = Math.floor(clamped);
+    const frac = clamped - idx;
+    const a = path[idx], b = path[Math.min(path.length - 1, idx + 1)];
+    const x = (a.x + (b.x - a.x) * frac + 0.5) * TILE;
+    const z = (a.y + (b.y - a.y) * frac + 0.5) * TILE;
+    const rotY = Math.atan2(-(b.y - a.y), b.x - a.x);
+    const tile = this.sim.grid[a.y][a.x];
+    return { x, z, rotY, isBridge: tile.terrain === 'water' };
+  }
+
+  // 实体 4 节编组 3D 城际火车 + 地下 3 节发光地铁列车！
+  syncTrains() {
+    // 1. 地面城际火车（1节机车头 + 3节欧式快车车厢，顺着铁轨丝滑转弯！）
+    const aliveRail = new Set();
+    for (const tr of this.sim.trains) {
+      aliveRail.add(tr.id);
+      let cars = this.trainMeshes.get(tr.id);
+      if (!cars) {
+        cars = [];
+        for (let c = 0; c < tr.cars; c++) {
+          const proto = c === 0 ? this.models.train_loco : this.models.train_coach;
+          const m = proto ? proto.clone(true) : new THREE.Mesh(
+            new THREE.BoxGeometry(1.1, 0.45, 0.45),
+            new THREE.MeshStandardMaterial({ color: c === 0 ? 0x1e3a8a : 0x991b1b })
+          );
+          m.scale.setScalar(TILE * 0.96);
+          this.trainGroup.add(m);
+          cars.push(m);
+        }
+        this.trainMeshes.set(tr.id, cars);
+      }
+      for (let c = 0; c < cars.length; c++) {
+        const pose = this._sampleTrackPose(tr.path, tr.dist - c * 1.12);
+        cars[c].position.set(pose.x, pose.isBridge ? 0.54 : 0.14, pose.z);
+        cars[c].rotation.y = pose.rotY;
+      }
+    }
+    for (const [id, cars] of this.trainMeshes.entries()) {
+      if (!aliveRail.has(id)) {
+        cars.forEach(m => this.trainGroup.remove(m));
+        this.trainMeshes.delete(id);
+      }
+    }
+
+    // 2. 地下 3 节荧光地铁列车（仅在打开水电地铁透视模式时穿透城市显影！）
+    this.metroTrainGroup.visible = this.showUtilities;
+    if (!this.showUtilities) return;
+    const aliveMetro = new Set();
+    for (const tr of this.sim.metroTrains) {
+      aliveMetro.add(tr.id);
+      let cars = this.metroMeshes.get(tr.id);
+      if (!cars) {
+        cars = [];
+        const mGeo = new THREE.BoxGeometry(TILE * 0.92, 0.46, TILE * 0.44);
+        const mMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.92, depthTest: false });
+        for (let c = 0; c < tr.cars; c++) {
+          const m = new THREE.Mesh(mGeo, mMat);
+          m.renderOrder = 12;
+          this.metroTrainGroup.add(m);
+          cars.push(m);
+        }
+        this.metroMeshes.set(tr.id, cars);
+      }
+      for (let c = 0; c < cars.length; c++) {
+        const pose = this._sampleTrackPose(tr.path, tr.dist - c * 1.05);
+        cars[c].position.set(pose.x, 0.45, pose.z);
+        cars[c].rotation.y = pose.rotY;
+      }
+    }
+    for (const [id, cars] of this.metroMeshes.entries()) {
+      if (!aliveMetro.has(id)) {
+        cars.forEach(m => this.metroTrainGroup.remove(m));
+        this.metroMeshes.delete(id);
+      }
+    }
+  }
+
+  // ---------------- 3D 水网 + 电网 + 地下地铁 X光透视层 ----------------
+  syncUtilities() {
+    this.utilityGroup.clear();
+    if (this._powerCableMat) {
+      this._powerCableMat.color.setHex(this.showUtilities ? 0xfde047 : 0x222933);
+      this._powerCableMat.opacity = this.showUtilities ? 1.0 : 0.85;
+    }
+    if (!this.showUtilities) return;
+
+    const waterPipes = [];
+    const powerLines = [];
+    const metroTunnels = [];
+    const alertBlds = [];
+
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        const t = this.sim.grid[y][x];
+        if (t.roadType) {
+          if (t.hasWater) waterPipes.push({ x, y, py: t.isBridge ? 0.56 : 0.24 });
+          if (t.hasPower) powerLines.push({ x, y, py: t.isBridge ? 0.60 : 0.28 });
+        }
+        if (t.hasMetro) metroTunnels.push({ x, y });
+      }
+    }
+    for (const b of this.sim.buildings) {
+      if (b.state === 'normal' && !b.kind.startsWith('S_') && b.kind !== 'P' && (!b.hasPower || !b.hasWater)) {
+        alertBlds.push(b);
+      }
+    }
+
+    const dummy = new THREE.Object3D();
+    // 蓝色地下供水主管道
+    if (waterPipes.length) {
+      const geo = new THREE.BoxGeometry(TILE * 0.92, 0.14, 0.28);
+      const mat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.78, depthWrite: false });
+      const inst = new THREE.InstancedMesh(geo, mat, waterPipes.length);
+      waterPipes.forEach((p, i) => {
+        dummy.position.set((p.x + 0.5) * TILE, p.py, (p.y + 0.5) * TILE - 0.32);
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      this.utilityGroup.add(inst);
+    }
+    // 金黄色城市配电网
+    if (powerLines.length) {
+      const geo = new THREE.BoxGeometry(TILE * 0.92, 0.14, 0.24);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.80, depthWrite: false });
+      const inst = new THREE.InstancedMesh(geo, mat, powerLines.length);
+      powerLines.forEach((p, i) => {
+        dummy.position.set((p.x + 0.5) * TILE, p.py, (p.y + 0.5) * TILE + 0.32);
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      this.utilityGroup.add(inst);
+    }
+    // 荧光绿【地下地铁穿城越河隧道网】（穿透地面建筑与河水 X光显影！）
+    if (metroTunnels.length) {
+      const geo = new THREE.BoxGeometry(TILE * 0.96, 0.34, TILE * 0.62);
+      const mat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.62, depthTest: false });
+      const inst = new THREE.InstancedMesh(geo, mat, metroTunnels.length);
+      inst.renderOrder = 10;
+      metroTunnels.forEach((p, i) => {
+        const h = (p.x > 0 && this.sim.grid[p.y][p.x - 1].hasMetro) || (p.x < MAP_W - 1 && this.sim.grid[p.y][p.x + 1].hasMetro);
+        const v = (p.y > 0 && this.sim.grid[p.y - 1][p.x].hasMetro) || (p.y < MAP_H - 1 && this.sim.grid[p.y + 1][p.x].hasMetro);
+        dummy.position.set((p.x + 0.5) * TILE, 0.22, (p.y + 0.5) * TILE);
+        dummy.rotation.set(0, (v && !h) ? Math.PI / 2 : 0, 0);
+        dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      this.utilityGroup.add(inst);
+    }
+
+    // 电厂 / 水泵站 / 地铁站 / 火车站光环标示
+    const ringGeo = new THREE.RingGeometry(1.1, 1.85, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const matPowR = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthTest: false });
+    const matWatR = new THREE.MeshBasicMaterial({ color: 0x06b6d4, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthTest: false });
+    const matMetR = new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthTest: false });
+    const beaconGeo = new THREE.CylinderGeometry(0.18, 0.45, 5.5, 10, 1, true);
+
+    for (const b of this.sim.buildings) {
+      if (b.kind === 'S_POWER' || b.kind === 'S_PYLON' || b.kind === 'S_WATER' || b.kind === 'S_METRO') {
+        const mat = b.kind === 'S_WATER' ? matWatR : b.kind === 'S_METRO' ? matMetR : matPowR;
+        const r = new THREE.Mesh(ringGeo, mat);
+        r.position.set((b.x + 0.5) * TILE, 0.35, (b.y + 0.5) * TILE);
+        r.renderOrder = 11;
+        this.utilityGroup.add(r);
+        if (b.kind === 'S_METRO') {
+          const col = new THREE.Mesh(beaconGeo, matMetR);
+          col.position.set((b.x + 0.5) * TILE, 2.8, (b.y + 0.5) * TILE);
+          col.renderOrder = 11;
+          this.utilityGroup.add(col);
+        }
+      }
+    }
+
+    // 断电/缺水红色告警光柱
+    if (alertBlds.length) {
+      const aGeo = new THREE.CylinderGeometry(0.22, 0.42, 4.8, 8);
+      const aMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.72 });
+      const inst = new THREE.InstancedMesh(aGeo, aMat, alertBlds.length);
+      alertBlds.forEach((b, i) => {
+        dummy.position.set((b.x + 0.5) * TILE, 2.5, (b.y + 0.5) * TILE);
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      });
+      this.utilityGroup.add(inst);
     }
   }
 
@@ -1230,13 +1873,21 @@ export class CityRenderer3D {
     this.skyMat.uniforms.uTime.value = this.elapsed;
     if (this.waterMat) this.waterMat.uniforms.uTime.value = this.elapsed;
 
+    // 同步 3D 红绿灯柱的红绿灯相位（与物理停车 100% 同步！）
+    const ewGreen = Math.floor(this.sim.time / 4.0) % 2 === 0;
+    this.tlMatEW.color.setHex(ewGreen ? 0x22c55e : 0xef4444);
+    this.tlMatNS.color.setHex(ewGreen ? 0xef4444 : 0x22c55e);
+
     if (this.sim.dirtyRoads) this.rebuildRoads();
     if (this.sim.dirtyBuildings) this.rebuildBuildings();
+    if (this.sim.dirtyTransit) this.rebuildTransit();
     if (this.sim.dirtyTerrain) this.rebuildZones();
     if (this.sim.dirtyTrees) this.rebuildTrees();
 
     this._updateSmoke(this.elapsed);
+    this._updatePedestrians(this.elapsed);
     this.syncVehicles();
+    this.syncTrains();
     if (this.showHeatmap) this.syncHeatmap();
     this.syncAiMayor(mayor, dt);
     this.updateCameraKeyboard(dt);

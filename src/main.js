@@ -19,7 +19,7 @@ function prewarmIfCity(preset, steps = 45) {
 }
 
 function focusPresetCamera(preset) {
-  if (preset === 'optimized_city') renderer3d.flyToTile(62, 28, 36);
+  if (preset === 'optimized_city') renderer3d.flyToTile(50, 23, 34);
   else if (preset === 'blank_valley') renderer3d.flyToTile(28, 22, 26);
   else renderer3d.flyToTile(28, 24, 28);
 }
@@ -31,7 +31,7 @@ document.querySelectorAll('[data-preset]').forEach(btn => {
     btn.classList.add('active');
     const p = btn.dataset.preset;
     sim.reset(p);
-    prewarmIfCity(p);
+    prewarmIfCity(p, 60);
     mayor.reset();
     inspectedObj = null;
     document.getElementById('inspector').style.display = 'none';
@@ -62,6 +62,17 @@ document.getElementById('btn-focus-ai').addEventListener('click', () => {
   }
 });
 
+const utilBtn = document.getElementById('btn-utilities');
+function setUtilitiesOverlay(on) {
+  renderer3d.showUtilities = !!on;
+  if (utilBtn) utilBtn.classList.toggle('active', renderer3d.showUtilities);
+  renderer3d.syncUtilities();
+  renderer3d.syncTrains();
+}
+if (utilBtn) {
+  utilBtn.addEventListener('click', () => setUtilitiesOverlay(!renderer3d.showUtilities));
+}
+
 const atmoBtn = document.getElementById('btn-atmo');
 const ATMO_CYCLE = [
   { id: 'day', label: '☀️ 晴天' },
@@ -88,12 +99,28 @@ if (postFxBtn) {
   });
 }
 
+// 底部 5 分组建造标签页切换（天际线风格紧凑工具栏）
+document.querySelectorAll('[data-tab]').forEach(tabBtn => {
+  tabBtn.addEventListener('click', () => {
+    document.querySelectorAll('[data-tab]').forEach(b => b.classList.remove('active'));
+    tabBtn.classList.add('active');
+    const target = tabBtn.dataset.tab;
+    document.querySelectorAll('.tool-group').forEach(g => {
+      g.style.display = (g.id === `tab-${target}`) ? 'flex' : 'none';
+    });
+  });
+});
+
 document.querySelectorAll('[data-tool]').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     activeTool = btn.dataset.tool;
     renderer3d.setControlMode(activeTool === 'inspect');
+    // 选中地铁工具或水电工具时，自动开启水电地铁透视方便施工！
+    if (activeTool === 'metro' || activeTool === 'S_METRO' || activeTool === 'S_WATER' || activeTool === 'S_PYLON') {
+      if (!renderer3d.showUtilities) setUtilitiesOverlay(true);
+    }
   });
 });
 
@@ -147,11 +174,14 @@ function drawMiniMap() {
       else if (t.hasTree) { r = 46; g = 92; b = 50; }
 
       if (t.roadType) {
-        if (t.isRoundabout) { r = 56; g = 189; b = 248; }
-        else if (t.roadType === 'highway') { r = 203; g = 213; b = 225; }
+        if (t.isInterchange) { r = 250; g = 204; b = 21; }
+        else if (t.isRoundabout) { r = 56; g = 189; b = 248; }
+        else if (t.roadType === 'highway' || t.roadType === 'overpass') { r = 203; g = 213; b = 225; }
         else if (t.lanes >= 3) { r = 148; g = 163; b = 184; }
         else { r = 100; g = 116; b = 139; }
       }
+      if (t.hasRail) { r = 244; g = 114; b = 182; }
+      if (renderer3d.showUtilities && t.hasMetro) { r = 16; g = 185; b = 129; }
 
       const bld = sim.buildingMap.get(`${x},${y}`);
       if (bld) {
@@ -159,7 +189,8 @@ function drawMiniMap() {
         else if (bld.kind.startsWith('R')) { r = 34; g = 197; b = 94; }
         else if (bld.kind.startsWith('C')) { r = 56; g = 189; b = 248; }
         else if (bld.kind.startsWith('I')) { r = 245; g = 158; b = 11; }
-        else if (bld.kind === 'S_BUS') { r = 14; g = 165; b = 233; }
+        else if (bld.kind === 'S_TRAIN' || bld.kind === 'S_METRO' || bld.kind === 'S_BUS') { r = 14; g = 165; b = 233; }
+        else if (bld.kind === 'S_WATER') { r = 6; g = 182; b = 212; }
         else if (bld.kind.startsWith('S_')) { r = 232; g = 121; b = 249; }
         else { r = 74; g = 222; b = 128; }
       }
@@ -215,7 +246,7 @@ domEl.addEventListener('mousedown', (e) => {
   if (!hit) return;
   if (activeTool === 'inspect') {
     return; // 留待 mouseup 区分“短按查验”与“拖动旋转视角”
-  } else if (ROAD_TYPES[activeTool]) {
+  } else if (ROAD_TYPES[activeTool] || activeTool === 'rail' || activeTool === 'metro') {
     draggingRoadStart = { x: hit.tx, y: hit.ty };
   } else {
     applySingleTool(hit.tx, hit.ty);
@@ -234,7 +265,11 @@ window.addEventListener('mouseup', (e) => {
   pointerDownPos = null;
   if (!draggingRoadStart) return;
   const hit = renderer3d.pickTile(e.clientX, e.clientY);
-  if (hit) sim.buildRoadLine(draggingRoadStart.x, draggingRoadStart.y, hit.tx, hit.ty, activeTool, false);
+  if (hit) {
+    if (activeTool === 'rail') sim.buildRailLine(draggingRoadStart.x, draggingRoadStart.y, hit.tx, hit.ty, false);
+    else if (activeTool === 'metro') sim.buildMetroLine(draggingRoadStart.x, draggingRoadStart.y, hit.tx, hit.ty, false);
+    else sim.buildRoadLine(draggingRoadStart.x, draggingRoadStart.y, hit.tx, hit.ty, activeTool, false);
+  }
   draggingRoadStart = null;
 });
 
@@ -243,6 +278,7 @@ function applySingleTool(tx, ty) {
   else if (activeTool === 'zoneC') sim.setZone(tx, ty, 'C');
   else if (activeTool === 'zoneI') sim.setZone(tx, ty, 'I');
   else if (activeTool === 'bulldoze') sim.bulldoze(tx, ty);
+  else if (activeTool === 'interchange') sim.buildInterchange(tx, ty, false);
   else if (activeTool === 'roundabout') sim.buildRoundabout(tx, ty, false);
   else if (activeTool === 'light') sim.toggleTrafficLight(tx, ty);
   else if (BUILDING_SPECS[activeTool]) sim.placeBuilding(tx, ty, activeTool, false);
@@ -293,17 +329,23 @@ function renderInspector() {
     title.textContent = `🏢 ${spec.name} (${x},${y}) ${b.state === 'abandoned' ? '【已废弃】' : ''}`;
     body.innerHTML = `
       <div>满意度: <b>${Math.round(b.happiness)}%</b> ${b.pop ? `| 居民: ${b.pop}人` : ''}</div>
+      <div>水电接入: <b style="color:${b.hasPower ? '#34d399' : '#f87171'};">${b.hasPower ? '⚡供电正常' : '⚡断电'}</b> | <b style="color:${b.hasWater ? '#38bdf8' : '#f87171'};">${b.hasWater ? '💧供水正常' : '💧缺水'}</b></div>
       ${b.kind.startsWith('C') ? `<div>商品库存: <b style="color:${b.goods<=5?'#f87171':'#34d399'};">${Math.round(b.goods)}%</b></div>` : ''}
       <div>垃圾: <b>${Math.round(b.trash)}%</b> ${b.trashDispatched ? '(🚚垃圾车在途)' : ''}</div>
       ${b.kind.startsWith('R') ? `<div>待接遗体: <b>${b.deceased}</b> ${b.hearseDispatched ? '(⚰️灵车在途)' : ''}</div>` : ''}`;
   } else if (t.roadType) {
     const spec = ROAD_TYPES[t.roadType];
     const dist = t.laneCounts.slice(0, t.lanes).map((c, i) => `道${i + 1}:${c}`).join(' | ');
-    title.textContent = `🛣️ ${spec.name} (${x},${y}) ${t.isRoundabout ? '【3D环岛】' : t.isBridge ? '【跨河桥】' : ''}`;
+    const tag = t.isInterchange ? '【3D立交桥】' : t.isRoundabout ? '【3D环岛】' : t.isBridge ? '【跨河桥】' : '';
+    title.textContent = `🛣️ ${spec.name} (${x},${y}) ${tag}`;
     body.innerHTML = `
       <div>规格: <b>双向 ${t.lanes * 2} 车道</b> | 在格: <b>${t.vehCount}辆</b> (堵${t.jammedCount})</div>
       <div>分车道分布: <b>${dist}</b></div>
-      <div>通行控制: <b>${t.isRoundabout ? '🔄 3D无灯环岛畅行' : t.isIntersection ? (t.hasLight ? '红绿灯开启' : '已拆除畅行') : '非交叉口'}</b></div>`;
+      <div>管网/轨交: ${t.hasPower ? '⚡电网' : '无电'} · ${t.hasWater ? '💧水网' : '无水'} ${t.hasRail ? '· 🛤️铁路平交' : ''} ${t.hasMetro ? '· 🚇地下地铁' : ''}</div>
+      <div>通行控制: <b>${t.isInterchange ? '🔀 立体互通无灯畅行' : t.isRoundabout ? '🔄 3D无灯环岛畅行' : t.isIntersection ? (t.hasLight ? '🚥 3D红绿灯控制' : '已拆除畅行') : '路段畅行'}</b></div>`;
+  } else if (t.hasRail || t.hasMetro) {
+    title.textContent = `${t.hasRail ? '🛤️ 城际铁路' : '🚇 地下地铁隧道'} (${x},${y})`;
+    body.innerHTML = `<div>地面铁轨: ${t.hasRail ? '✅ 已铺设' : '无'} | 地下隧道: ${t.hasMetro ? '✅ 已贯通' : '无'}</div>`;
   } else {
     title.textContent = `🌱 空地 (${x},${y})`;
     body.innerHTML = `<div>地形: ${t.terrain} ${t.hasTree ? '🌲自然森林' : ''} | 规划区: ${t.zone || '未划区'}</div>`;
@@ -326,7 +368,14 @@ function updateHUD() {
   const jammed = sim.vehicles.filter(v => v.waitTime >= 2.6).length;
   document.getElementById('st-veh').textContent = sim.vehicles.length;
   document.getElementById('st-jam').textContent = `堵${jammed}`;
-  document.getElementById('st-mw').textContent = `${sim.powerLoad}/${sim.powerCap}MW`;
+  const mwEl = document.getElementById('st-mw');
+  mwEl.textContent = `${sim.powerLoad}/${sim.powerCap}MW`;
+  mwEl.style.color = sim.powerLoad > sim.powerCap ? '#f87171' : '#fde047';
+  const watEl = document.getElementById('st-water');
+  if (watEl) {
+    watEl.textContent = `${sim.waterLoad}/${sim.waterCap}m³`;
+    watEl.style.color = sim.waterLoad > sim.waterCap ? '#f87171' : '#38bdf8';
+  }
   document.getElementById('st-ab').textContent = sim.stats.abandonedBuildings;
   const hh = Math.floor(sim.dayTime), mm = Math.floor((sim.dayTime % 1) * 60);
   document.getElementById('st-clock').textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
@@ -386,17 +435,18 @@ function updateHUD() {
   document.getElementById('ai-log-list').innerHTML = mayor.logs.slice(0, 3)
     .map(l => `<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">• [${Math.floor(l.t)}s] ${l.msg}</div>`).join('');
 
-  // 车流统计（含实体公交大巴）
+  // 车流与立体轨交统计（火车 + 地铁 + 公交）
   const tc = sim.tripCounters;
   const live = {};
   for (const v of sim.vehicles) live[v.tripType] = (live[v.tripType] || 0) + 1;
   const busHubs = sim.buildings.filter(b => b.kind === 'S_BUS').length;
+  const trainSt = sim.buildings.filter(b => b.kind === 'S_TRAIN').length;
+  const metroSt = sim.buildings.filter(b => b.kind === 'S_METRO').length;
   document.getElementById('source-list').innerHTML = `
-    <div class="row"><span>🟠 外部高速重卡</span><b>${live.outside_freight || 0}在途 (累${tc.outside_freight})</b></div>
-    <div class="row"><span>🚚 工业→商业补货</span><b>${live.supply_freight || 0}在途 (累${tc.supply_freight})</b></div>
-    <div class="row"><span>🔵 住宅↔工作/购物</span><b>${(live.commute_work || 0) + (live.commute_shop || 0)}在途 (累${tc.commute_work + tc.commute_shop})</b></div>
-    <div class="row"><span>🚌 城市公交(${busHubs}总站)</span><b style="color:#38bdf8;">${live.transit_bus || 0}辆在途 (累${tc.transit_bus})</b></div>
-    <div class="row"><span>🩵 外部游客 / 🟡 市政车</span><b>${live.outside_tourist || 0}游 / ${(live.service_garbage || 0) + (live.service_hearse || 0)}市政</b></div>
+    <div class="row"><span>🚂 城际火车(${trainSt}站) / 🚇 地铁(${metroSt}站)</span><b style="color:#34d399;">${sim.trains.length}列 / ${sim.metroTrains.length}列</b></div>
+    <div class="row"><span>🚌 城市公交(${busHubs}总站)</span><b style="color:#38bdf8;">${live.transit_bus || 0}辆 (累${tc.transit_bus})</b></div>
+    <div class="row"><span>🟠 高速重卡 / 🚚 货运补给</span><b>${live.outside_freight || 0} / ${live.supply_freight || 0}在途</b></div>
+    <div class="row"><span>🔵 住宅通勤 / 🩵 外部游客</span><b>${(live.commute_work || 0) + (live.commute_shop || 0)} / ${live.outside_tourist || 0}在途</b></div>
   `;
 
   // 热点列表
@@ -444,23 +494,31 @@ function animate(now) {
   try {
     await renderer3d.loadAssets(msg => { if (statusEl) statusEl.textContent = msg; });
     const qp = new URLSearchParams(window.location.search || '');
-    const initPreset = qp.get('preset') || 'classic_jam';
-    if (initPreset !== 'classic_jam') {
+    const initPreset = qp.get('preset') || 'optimized_city';
+    if (initPreset !== 'optimized_city') {
       sim.reset(initPreset);
       mayor.reset();
-      document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('active', b.dataset.preset === initPreset));
     }
+    document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('active', b.dataset.preset === initPreset));
     const qAtmo = qp.get('atmo');
     if (qAtmo === 'sunset' || qAtmo === 'night') {
       applyAtmoUI(qAtmo);
     }
-    if (statusEl) statusEl.textContent = '构建 120×120 3D 城市场景...';
-    prewarmIfCity(initPreset, 35);
+    if (statusEl) statusEl.textContent = '构建 120×120 欧式滨河大城与立体轨交网...';
+    prewarmIfCity(initPreset, 75);
     renderer3d.rebuildRoads();
     renderer3d.rebuildBuildings();
+    renderer3d.rebuildTransit();
     renderer3d.rebuildZones();
     renderer3d.rebuildTrees();
-    focusPresetCamera(initPreset);
+    if (qp.get('utilities') === '1') setUtilitiesOverlay(true);
+    const qFocus = qp.get('focus');
+    if (qFocus) {
+      const [fx, fy, fh] = qFocus.split(',').map(Number);
+      if (Number.isFinite(fx) && Number.isFinite(fy)) renderer3d.flyToTile(fx, fy, Number.isFinite(fh) ? fh : 24);
+    } else {
+      focusPresetCamera(initPreset);
+    }
     if (loadingEl) loadingEl.style.display = 'none';
     updateHUD();
     requestAnimationFrame(animate);
