@@ -556,7 +556,8 @@ export class CityRenderer3D {
       ['photo_cobble_albedo', 'jpg', false], ['photo_cobble_normal', 'jpg', true],
       ['road_2lane', 'jpg', false], ['road_4lane', 'jpg', false], ['road_6lane', 'jpg', false],
       ['road_highway', 'jpg', false], ['road_overpass', 'jpg', false], ['road_ped', 'jpg', false],
-      ['road_intersection', 'jpg', false], ['road_roundabout', 'jpg', false], ['road_rail', 'jpg', false]
+      ['road_intersection', 'jpg', false], ['road_t', 'jpg', false], ['road_corner', 'jpg', false],
+      ['road_roundabout', 'jpg', false], ['road_rail', 'jpg', false]
     ];
 
     const archModels = [
@@ -865,6 +866,8 @@ export class CityRenderer3D {
       road6_H: [], road6_V: [],
       overpass_H: [], overpass_V: [],
       highway_H: [], highway_V: [],
+      corner: [],
+      tjunc: [],
       inter: [],
       roundabout: []
     };
@@ -875,6 +878,7 @@ export class CityRenderer3D {
     const interchangeSkip = new Set();
     const highwayGantries = [];
     const trafficLights = [];
+    const tlPlaced = new Set();
     const sidewalkStrips = [];
     const lampPosts = [];
     const boulevardTrees = [];
@@ -895,8 +899,13 @@ export class CityRenderer3D {
       for (let x = 0; x < MAP_W; x++) {
         const t = this.sim.grid[y][x];
         if (!t.roadType) continue;
-        const h = this.sim.isRoad(x - 1, y) || this.sim.isRoad(x + 1, y);
-        const v = this.sim.isRoad(x, y - 1) || this.sim.isRoad(x, y + 1);
+        const hasW = this.sim.isRoad(x - 1, y);
+        const hasE = this.sim.isRoad(x + 1, y);
+        const hasN = this.sim.isRoad(x, y - 1);
+        const hasS = this.sim.isRoad(x, y + 1);
+        const h = hasW || hasE;
+        const v = hasN || hasS;
+        const deg = (hasW ? 1 : 0) + (hasE ? 1 : 0) + (hasN ? 1 : 0) + (hasS ? 1 : 0);
         const isV = v && !h;
         const isOver = t.roadType === 'overpass';
         const py = t.isInterchange ? 1.08 : isOver ? 1.05 : t.isBridge ? 0.42 : (t.roadType === 'highway' ? 0.14 : 0.05);
@@ -932,9 +941,38 @@ export class CityRenderer3D {
             overpassPillars.push({ x, y, isV });
           }
         } else if (h && v && t.roadType !== 'highway') {
-          groups.inter.push({ x, y, py });
-          if (t.hasLight) trafficLights.push({ x, y, py });
-          pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
+          if (deg === 2) {
+            // 90° L 形弯道（如 S 形滨河大道拐弯）：使用圆弧弯道贴图，绝不放红绿灯、绝不画斑马线！
+            let rot = 0;
+            if (hasE && hasS) rot = 0;
+            else if (hasN && hasE) rot = Math.PI / 2;
+            else if (hasW && hasN) rot = Math.PI;
+            else rot = -Math.PI / 2; // hasS && hasW
+            groups.corner.push({ x, y, py, rot });
+          } else if (deg === 3) {
+            // T 字路口：封闭边保留连续石砌人行道，仅在 3 条通车方向画斑马线！
+            let rot = 0;
+            if (!hasN) rot = 0;
+            else if (!hasW) rot = Math.PI / 2;
+            else if (!hasS) rot = Math.PI;
+            else rot = -Math.PI / 2; // !hasE
+            groups.tjunc.push({ x, y, py, rot });
+            const adjTL = tlPlaced.has(`${x - 1},${y}`) || tlPlaced.has(`${x + 1},${y}`) || tlPlaced.has(`${x},${y - 1}`) || tlPlaced.has(`${x},${y + 1}`);
+            if (t.isIntersection && t.hasLight && !adjTL) {
+              trafficLights.push({ x, y, py });
+              tlPlaced.add(`${x},${y}`);
+            }
+            pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
+          } else {
+            // 标准四向十字路口：四面斑马线 + 3D 同步红绿灯
+            groups.inter.push({ x, y, py });
+            const adjTL = tlPlaced.has(`${x - 1},${y}`) || tlPlaced.has(`${x + 1},${y}`) || tlPlaced.has(`${x},${y - 1}`) || tlPlaced.has(`${x},${y + 1}`);
+            if (t.isIntersection && t.hasLight && !adjTL) {
+              trafficLights.push({ x, y, py });
+              tlPlaced.add(`${x},${y}`);
+            }
+            pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
+          }
         } else {
           const key = `${t.roadType}_${isV ? 'V' : 'H'}`;
           if (groups[key]) groups[key].push({ x, y, py });
@@ -979,13 +1017,15 @@ export class CityRenderer3D {
       road6: this.textures.road_6lane,
       overpass: this.textures.road_overpass,
       highway: this.textures.road_highway,
+      corner: this.textures.road_corner,
+      tjunc: this.textures.road_t,
       inter: this.textures.road_intersection,
       roundabout: this.textures.road_roundabout
     };
 
     for (const [k, list] of Object.entries(groups)) {
       if (!list.length) continue;
-      const base = (k === 'inter' || k === 'roundabout') ? k : k.replace(/_[HV]$/, '');
+      const base = (k === 'inter' || k === 'roundabout' || k === 'corner' || k === 'tjunc') ? k : k.replace(/_[HV]$/, '');
       const isV = k.endsWith('_V');
       const mat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: texMap[base] }), this.sharedUniforms);
       const inst = new THREE.InstancedMesh(rGeo, mat, list.length);
@@ -993,7 +1033,7 @@ export class CityRenderer3D {
       inst.castShadow = (base === 'overpass');
       list.forEach((p, i) => {
         dummy.position.set((p.x + 0.5) * TILE, p.py, (p.y + 0.5) * TILE);
-        dummy.rotation.set(0, isV ? Math.PI / 2 : 0, 0);
+        dummy.rotation.set(0, p.rot !== undefined ? p.rot : (isV ? Math.PI / 2 : 0), 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);

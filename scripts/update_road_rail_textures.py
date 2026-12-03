@@ -149,7 +149,7 @@ def generate_upgraded_roads_and_rails(size=512):
 
         save_jpg(img, name)
 
-    # Generate all 7 road types!
+    # Generate all 7 road types + smooth 90-deg corner & 3-way T-junction!
     make_road("road_2lane", 1)
     make_road("road_4lane", 2)
     make_road("road_6lane", 3)
@@ -157,6 +157,59 @@ def generate_upgraded_roads_and_rails(size=512):
     make_road("road_overpass", 3, is_overpass=True)
     make_road("road_intersection", 2, is_inter=True)
     make_road("road_roundabout", 2, is_roundabout=True)
+
+    # Smooth 90-degree Curved Boulevard Corner (canonical: East + South open, North + West curved sidewalk!)
+    sw_c = 44
+    c_img = Image.fromarray(np.clip(asphalt, 0, 255).astype(np.uint8), mode="RGB")
+    dr = ImageDraw.Draw(c_img)
+    # Fill base with limestone sidewalk
+    dr.rectangle([0, 0, size, size], fill=(184, 178, 166))
+    for i in range(0, size, 36):
+        dr.line([(i, 0), (i, size)], fill=(156, 150, 138), width=1)
+        dr.line([(0, i), (size, i)], fill=(156, 150, 138), width=1)
+    # Outer curved arc centered at bottom-right corner (size, size) with radius = size - sw_c
+    r_out = size - sw_c
+    r_in = sw_c
+    # Raised outer granite curb + curved asphalt roadway
+    dr.ellipse([size - r_out - 6, size - r_out - 6, size + r_out + 6, size + r_out + 6], fill=(222, 216, 204))
+    dr.ellipse([size - r_out, size - r_out, size + r_out, size + r_out], fill=(74, 76, 80))
+    # Curved lane markings (dashed white + double amber centerline!)
+    r_mid = size // 2
+    r_lane_out = int((r_out + r_mid) * 0.5)
+    r_lane_in = int((r_in + r_mid) * 0.5)
+    for deg in range(180, 270, 14):
+        dr.arc([size - r_lane_out, size - r_lane_out, size + r_lane_out, size + r_lane_out], deg, deg + 7, fill=(236, 234, 226), width=4)
+        dr.arc([size - r_lane_in, size - r_lane_in, size + r_lane_in, size + r_lane_in], deg, deg + 7, fill=(236, 234, 226), width=4)
+    dr.arc([size - r_mid - 5, size - r_mid - 5, size + r_mid + 5, size + r_mid + 5], 180, 270, fill=(232, 186, 68), width=4)
+    dr.arc([size - r_mid + 5, size - r_mid + 5, size + r_mid - 5, size + r_mid - 5], 180, 270, fill=(232, 186, 68), width=4)
+    # Inner rounded sidewalk corner at bottom-right (size, size)
+    dr.ellipse([size - r_in - 6, size - r_in - 6, size + r_in + 6, size + r_in + 6], fill=(222, 216, 204))
+    dr.ellipse([size - r_in, size - r_in, size + r_in, size + r_in], fill=(184, 178, 166))
+    save_jpg(c_img, "road_corner")
+
+    # 3-Way T-Junction (canonical: North edge CLOSED continuous sidewalk; West, East, South open with crosswalks!)
+    t_img = Image.fromarray(np.clip(asphalt, 0, 255).astype(np.uint8), mode="RGB")
+    dr = ImageDraw.Draw(t_img)
+    sw_t = 44
+    # Continuous North sidewalk strip + curb along top edge
+    dr.rectangle([0, 0, size, sw_t], fill=(184, 178, 166))
+    for sx in range(0, size, 36):
+        dr.line([(sx, 0), (sx, sw_t)], fill=(154, 148, 136), width=2)
+    dr.line([(0, sw_t), (size, sw_t)], fill=(222, 216, 204), width=6)
+    dr.line([(0, sw_t + 5), (size, sw_t + 5)], fill=(48, 48, 50), width=4)
+    # Bottom-left & bottom-right stone sidewalk corners
+    for cx in (0, size - sw_t):
+        dr.rectangle([cx, size - sw_t, cx + sw_t, size], fill=(184, 178, 166), outline=(222, 216, 204), width=4)
+    # Crisp white zebra crosswalks ONLY on the 3 open sides (West, East, South — NOT North!)
+    zebra_w, zebra_gap, zebra_len = 18, 16, 42
+    for pos in range(sw_t + 18, size - sw_t - 18, zebra_w + zebra_gap):
+        dr.rectangle([pos, size - 10 - zebra_len, pos + zebra_w, size - 10], fill=(242, 240, 234))  # South
+        dr.rectangle([10, pos, 10 + zebra_len, pos + zebra_w], fill=(242, 240, 234))              # West
+        dr.rectangle([size - 10 - zebra_len, pos, size - 10, pos + zebra_w], fill=(242, 240, 234))  # East
+    dr.line([(sw_t + 10, size - zebra_len - 20), (size - sw_t - 10, size - zebra_len - 20)], fill=(230, 228, 220), width=5)
+    dr.line([(zebra_len + 20, sw_t + 10), (zebra_len + 20, size - sw_t - 10)], fill=(230, 228, 220), width=5)
+    dr.line([(size - zebra_len - 20, sw_t + 10), (size - zebra_len - 20, size - sw_t - 10)], fill=(230, 228, 220), width=5)
+    save_jpg(t_img, "road_t")
 
     # European Cobblestone Pedestrian Plaza Street (石板步行街)
     ped_val = 158 + (n - 0.5) * 24 + (grain - 0.5) * 18
