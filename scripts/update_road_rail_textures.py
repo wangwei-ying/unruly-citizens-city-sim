@@ -41,19 +41,37 @@ def generate_upgraded_roads_and_rails(size=512):
         dr = ImageDraw.Draw(img)
 
         if is_roundabout:
-            # Grand European Stone Plaza Roundabout with crisp crosswalks & yield lines!
-            dr.rectangle([0, 0, size, size], fill=(178, 172, 160))
-            # Outer stone paving joints
+            # 1. Start with warm European limestone sidewalk corners
+            dr.rectangle([0, 0, size, size], fill=(184, 178, 166))
             for i in range(0, size, 32):
-                dr.line([(i, 0), (i, size)], fill=(156, 150, 138), width=1)
-                dr.line([(0, i), (size, i)], fill=(156, 150, 138), width=1)
-            # Asphalt ring road
-            dr.ellipse([24, 24, size - 24, size - 24], fill=(74, 75, 78), outline=(215, 210, 198), width=8)
-            # Crisp dashed concentric ring lane lines
+                dr.line([(i, 0), (i, size)], fill=(158, 152, 140), width=1)
+                dr.line([(0, i), (size, i)], fill=(158, 152, 140), width=1)
+
+            # 2. Seamless 4-way asphalt approaches matching road_6lane/road_4lane width (sw = 34px)!
+            sw_r = 34
+            # Curb highlight borders along the 4 approach mouths
+            dr.rectangle([sw_r - 6, 0, size - sw_r + 6, size], fill=(220, 214, 202))
+            dr.rectangle([0, sw_r - 6, size, size - sw_r + 6], fill=(220, 214, 202))
+            # Outer circular curb ring blending smoothly with the 4 mouths
+            dr.ellipse([16, 16, size - 16, size - 16], fill=(220, 214, 202))
+            # Continuous dark asphalt across ALL 4 approaches + circular ring (ZERO blocking walls!)
+            dr.rectangle([sw_r, 0, size - sw_r, size], fill=(74, 76, 80))
+            dr.rectangle([0, sw_r, size, size - sw_r], fill=(74, 76, 80))
+            dr.ellipse([24, 24, size - 24, size - 24], fill=(74, 76, 80))
+
+            # 3. Crisp zebra crosswalks at all 4 roundabout entrances
+            for pos in range(sw_r + 22, size - sw_r - 22, 34):
+                dr.rectangle([pos, 6, pos + 16, 36], fill=(238, 236, 228))
+                dr.rectangle([pos, size - 36, pos + 16, size - 6], fill=(238, 236, 228))
+                dr.rectangle([6, pos, 36, pos + 16], fill=(238, 236, 228))
+                dr.rectangle([size - 36, pos, size - 6, pos + 16], fill=(238, 236, 228))
+
+            # 4. Crisp dashed concentric ring lane divider around the wide asphalt loop
             for deg in range(0, 360, 18):
-                dr.arc([84, 84, size - 84, size - 84], deg, deg + 10, fill=(238, 235, 224), width=4)
-            # Inner cobbled mountable apron + granite ring curb
-            dr.ellipse([146, 146, size - 146, size - 146], fill=(158, 151, 140), outline=(224, 218, 206), width=10)
+                dr.arc([94, 94, size - 94, size - 94], deg, deg + 10, fill=(238, 235, 224), width=4)
+
+            # 5. Compact central cobbled island apron + granite curb (leaves wide 2-lane ring outside!)
+            dr.ellipse([162, 162, size - 162, size - 162], fill=(162, 155, 144), outline=(224, 218, 206), width=8)
             save_jpg(img, name)
             return
 

@@ -797,6 +797,65 @@ export class CityRenderer3D {
     this.sim.dirtyTerrain = false;
   }
 
+  // 生成平滑贴地/斜坡沥青道路带（带准确 UV 与两侧路缘厚度，彻底告别悬空扁管！）
+  _buildRoadRibbon(points, width, thickness, mat) {
+    const n = points.length;
+    if (n < 2) return null;
+    const hw = width * 0.5;
+    const pos = [];
+    const uvs = [];
+    const idx = [];
+    let accLen = 0;
+
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      if (i > 0) accLen += p.distanceTo(points[i - 1]);
+      const pPrev = points[Math.max(0, i - 1)];
+      const pNext = points[Math.min(n - 1, i + 1)];
+      const tan = new THREE.Vector3().subVectors(pNext, pPrev);
+      tan.y = 0;
+      if (tan.lengthSq() < 1e-6) tan.set(1, 0, 0);
+      tan.normalize();
+      const side = new THREE.Vector3(-tan.z, 0, tan.x);
+
+      const lx = p.x - side.x * hw, lz = p.z - side.z * hw;
+      const rx = p.x + side.x * hw, rz = p.z + side.z * hw;
+      const topY = p.y;
+      const botY = p.y - thickness;
+      const u = accLen / TILE;
+
+      // 4 vertices per ring: 0:topL, 1:topR, 2:botL, 3:botR
+      pos.push(
+        lx, topY, lz,
+        rx, topY, rz,
+        lx, botY, lz,
+        rx, botY, rz
+      );
+      uvs.push(u, 0, u, 1, u, 0, u, 1);
+
+      if (i < n - 1) {
+        const b = i * 4;
+        const nb = (i + 1) * 4;
+        // Top surface
+        idx.push(b, b + 1, nb + 1, b, nb + 1, nb);
+        // Left side wall
+        idx.push(b + 2, b, nb, b + 2, nb, nb + 2);
+        // Right side wall
+        idx.push(b + 1, b + 3, nb + 3, b + 1, nb + 3, nb + 1);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
   rebuildRoads() {
     this.roadGroup.clear();
     const groups = {
@@ -811,13 +870,26 @@ export class CityRenderer3D {
     };
     const bridgePillars = [];
     const overpassPillars = [];
+    const overpassRamps = [];
     const interchanges = [];
+    const interchangeSkip = new Set();
     const highwayGantries = [];
     const trafficLights = [];
     const sidewalkStrips = [];
     const lampPosts = [];
     const boulevardTrees = [];
     const pedWalkTiles = [];
+
+    // 预扫描 3D 高速互通立交，标记其左右紧邻的 1 格高速引坡格由立交统一连续起坡渲染！
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        if (this.sim.grid[y][x].isInterchange) {
+          interchangeSkip.add(`${x},${y}`);
+          if (x > 0 && this.sim.grid[y][x - 1].roadType === 'highway') interchangeSkip.add(`${x - 1},${y}`);
+          if (x < MAP_W - 1 && this.sim.grid[y][x + 1].roadType === 'highway') interchangeSkip.add(`${x + 1},${y}`);
+        }
+      }
+    }
 
     for (let y = 0; y < MAP_H; y++) {
       for (let x = 0; x < MAP_W; x++) {
@@ -827,18 +899,39 @@ export class CityRenderer3D {
         const v = this.sim.isRoad(x, y - 1) || this.sim.isRoad(x, y + 1);
         const isV = v && !h;
         const isOver = t.roadType === 'overpass';
-        const py = t.isInterchange ? 1.15 : isOver ? 1.05 : t.isBridge ? 0.42 : (t.roadType === 'highway' ? 0.14 : 0.05);
+        const py = t.isInterchange ? 1.08 : isOver ? 1.05 : t.isBridge ? 0.42 : (t.roadType === 'highway' ? 0.14 : 0.05);
 
-        if (t.isInterchange) interchanges.push({ x, y, py });
+        if (t.isInterchange) {
+          interchanges.push({ x, y, py: 1.08 });
+          // 高架桥正下方铺设地面 6 车道主干道，与城市南北大道严丝合缝连通！
+          groups.road6_V.push({ x, y, py: 0.05 });
+          continue;
+        }
+        // 高速立交左右紧邻的 1 格引坡由立交连续曲面承担，避免平地贴片与斜坡重叠
+        if (interchangeSkip.has(`${x},${y}`)) continue;
+
         if (t.isBridge && !isOver) bridgePillars.push({ x, y, isV });
-        if (isOver) overpassPillars.push({ x, y, isV });
 
         if (t.isRoundabout) {
           groups.roundabout.push({ x, y, py: py + 0.02 });
           pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
-        } else if (t.isInterchange) {
-          groups.highway_H.push({ x, y, py });
-        } else if (h && v && t.roadType !== 'highway' && !isOver) {
+        } else if (isOver) {
+          // 自动识别市区高架桥起止端头，生成平滑混凝土上下桥引坡（告别悬崖断层！）
+          const prevOver = isV
+            ? (y > 0 && this.sim.grid[y - 1][x].roadType === 'overpass')
+            : (x > 0 && this.sim.grid[y][x - 1].roadType === 'overpass');
+          const nextOver = isV
+            ? (y < MAP_H - 1 && this.sim.grid[y + 1][x].roadType === 'overpass')
+            : (x < MAP_W - 1 && this.sim.grid[y][x + 1].roadType === 'overpass');
+          if (!prevOver && nextOver) {
+            overpassRamps.push({ x, y, isV, dir: 1 }); // 从地面 0.05 上坡至高架 1.05
+          } else if (prevOver && !nextOver) {
+            overpassRamps.push({ x, y, isV, dir: -1 }); // 从高架 1.05 下坡至地面 0.05
+          } else {
+            groups[isV ? 'overpass_V' : 'overpass_H'].push({ x, y, py });
+            overpassPillars.push({ x, y, isV });
+          }
+        } else if (h && v && t.roadType !== 'highway') {
           groups.inter.push({ x, y, py });
           if (t.hasLight) trafficLights.push({ x, y, py });
           pedWalkTiles.push({ x, y, py, isV: false, isInter: true });
@@ -847,7 +940,7 @@ export class CityRenderer3D {
           if (groups[key]) groups[key].push({ x, y, py });
 
           // 3D 立体凸起石砌人行道（贴在 2/4/6 车道道路两侧！）
-          if (!t.isBridge && !isOver && t.roadType !== 'highway' && t.roadType !== 'road_ped') {
+          if (!t.isBridge && t.roadType !== 'highway' && t.roadType !== 'road_ped') {
             sidewalkStrips.push({ x, y, py, isV });
             if ((x + y) % 3 === 0) pedWalkTiles.push({ x, y, py, isV, isInter: false });
           } else if (t.roadType === 'road_ped') {
@@ -860,9 +953,9 @@ export class CityRenderer3D {
           }
 
           // 主干道与跨河石桥：欧式复古路灯 + 林荫行道树！
-          if ((t.lanes >= 2 || t.isBridge || t.roadType === 'road_ped') && !isOver && ((x + y) % 4 === 0)) {
+          if ((t.lanes >= 2 || t.isBridge || t.roadType === 'road_ped') && ((x + y) % 4 === 0)) {
             lampPosts.push({ x, y, py, isV });
-          } else if (!t.isBridge && !isOver && t.roadType !== 'highway' && (t.lanes >= 2 || t.roadType === 'road_ped') && ((x + y) % 4 === 2)) {
+          } else if (!t.isBridge && t.roadType !== 'highway' && (t.lanes >= 2 || t.roadType === 'road_ped') && ((x + y) % 4 === 2)) {
             const off = TILE * 0.44;
             boulevardTrees.push({
               x: (x + 0.5) * TILE + (isV ? -off : 0),
@@ -964,7 +1057,7 @@ export class CityRenderer3D {
       this.roadGroup.add(poleInst, armInst, boxInst, bulbEW, bulbNS);
     }
 
-    // 3. 市区高架立交桥（混凝土高架墩柱 + 两侧防撞护栏 + 跨线高架感！）
+    // 3. 市区高架立交桥（混凝土高架墩柱 + 护栏 + 起止端平滑混凝土上下桥引坡！）
     if (overpassPillars.length) {
       const pierGeo = new THREE.CylinderGeometry(0.22, 0.28, 1.05, 8);
       const capGeo = new THREE.BoxGeometry(0.45, 0.18, TILE * 0.88);
@@ -995,9 +1088,27 @@ export class CityRenderer3D {
       this.roadGroup.add(pierInst, capInst, wallInst);
     }
 
-    // 4. 3D 立体高速互通立交桥（高架桥墩 + 四象限弧形高架上下匝道环 + 蓝色高速指路龙门架！）
+    if (overpassRamps.length) {
+      const rampDeckMat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: this.textures.road_overpass }), this.sharedUniforms);
+      for (const r of overpassRamps) {
+        const wx = (r.x + 0.5) * TILE, wz = (r.y + 0.5) * TILE;
+        const pts = [];
+        for (let k = 0; k <= 8; k++) {
+          const u = k / 8;
+          const s = (u - 0.5) * TILE;
+          const ease = u * u * (3 - 2 * u);
+          const yVal = r.dir > 0 ? (0.105 + ease * 1.00) : (1.105 - ease * 1.00);
+          pts.push(new THREE.Vector3(r.isV ? wx : wx + s, yVal, r.isV ? wz + s : wz));
+        }
+        const mesh = this._buildRoadRibbon(pts, TILE + 0.02, 0.14, rampDeckMat);
+        if (mesh) this.roadGroup.add(mesh);
+      }
+    }
+
+    // 4. 3D 立体高速互通立交桥（3 格平滑起坡高架跨线桥 + 下穿 6 车道主干 + 双侧严丝合缝沥青上下匝道 + 蓝色龙门架！）
     if (interchanges.length) {
-      const rampMat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: this.textures.road_overpass }), this.sharedUniforms);
+      const hwBridgeMat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: this.textures.road_highway }), this.sharedUniforms);
+      const slipRampMat = enhanceRoadMaterial(new THREE.MeshStandardMaterial({ map: this.textures.road_2lane }), this.sharedUniforms);
       const signBlueMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.45, metalness: 0.25 });
       const signWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
 
@@ -1006,52 +1117,65 @@ export class CityRenderer3D {
         const g = new THREE.Group();
         g.position.set(wx, 0, wz);
 
-        // 主线双跨高架桥面（东西向飞跃地面！）
-        const mainSpan = new THREE.Mesh(new THREE.BoxGeometry(TILE * 3.1, 0.16, TILE * 1.06), rampMat);
-        mainSpan.position.set(0, ic.py, 0);
-        mainSpan.castShadow = true; mainSpan.receiveShadow = true;
-        g.add(mainSpan);
+        // 4A. 连续 3 格高速高架主线（-1.5 格地面 0.195 平滑上坡 -> 中心高架跨线 1.14 -> +1.5 格平滑下坡回地面 0.195！）
+        const mainPts = [];
+        const steps = 24;
+        for (let k = 0; k <= steps; k++) {
+          const u = k / steps; // 0..1 spanning [-1.5*TILE, +1.5*TILE]
+          const lx = (u - 0.5) * TILE * 3.02;
+          let ly = 0.195;
+          if (u < 1 / 3) {
+            const f = u * 3;
+            ly = 0.195 + (f * f * (3 - 2 * f)) * 0.945;
+          } else if (u > 2 / 3) {
+            const f = (1 - u) * 3;
+            ly = 0.195 + (f * f * (3 - 2 * f)) * 0.945;
+          } else {
+            ly = 1.14;
+          }
+          mainPts.push(new THREE.Vector3(lx, ly, 0));
+        }
+        const mainDeck = this._buildRoadRibbon(mainPts, TILE + 0.04, 0.15, hwBridgeMat);
+        if (mainDeck) g.add(mainDeck);
 
-        // 4 根高架混凝土立柱
-        for (const px of [-TILE * 1.1, TILE * 1.1]) {
-          for (const pz of [-TILE * 0.36, TILE * 0.36]) {
-            const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, ic.py, 8), this.annoMatLib.AnnoStone);
-            pier.position.set(px, ic.py * 0.5, pz);
+        // 4B. 跨线下穿通道两侧混凝土桥台立柱（稳稳立在地面大道左右，不挡下穿车流！）
+        for (const px of [-TILE * 0.62, TILE * 0.62]) {
+          for (const pz of [-TILE * 0.42, TILE * 0.42]) {
+            const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.19, 1.04, 8), this.annoMatLib.AnnoStone);
+            pier.position.set(px, 0.52, pz);
             pier.castShadow = true;
             g.add(pier);
           }
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, TILE * 0.96), this.annoMatLib.AnnoStoneTrim);
+          beam.position.set(px, 1.02, 0);
+          g.add(beam);
         }
 
-        // 左右两侧盘旋弧形高架上下匝道（3D 立体互通环！）
+        // 4C. 左右双侧严丝合缝【贴地平滑沥青上下匝道】（从高速地面路肩平滑切出 -> 弧线汇入下穿城市 6 车道主干！）
         for (const sx of [-1, 1]) {
-          const curve = new THREE.CatmullRomCurve3([
-            new THREE.Vector3(sx * TILE * 1.55, 0.18, 0.25),
-            new THREE.Vector3(sx * TILE * 1.35, 0.72, TILE * 1.05),
-            new THREE.Vector3(sx * TILE * 0.55, 0.42, TILE * 1.38),
-            new THREE.Vector3(sx * TILE * 0.28, 0.10, TILE * 1.95)
-          ]);
-          const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.28, 6, false), rampMat);
-          tube.scale.set(1, 0.36, 1);
-          tube.castShadow = true; tube.receiveShadow = true;
-          g.add(tube);
-
-          // 匝道支墩
-          const rp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.65, 6), this.annoMatLib.AnnoStone);
-          rp.position.set(sx * TILE * 1.25, 0.32, TILE * 0.98);
-          g.add(rp);
+          const slipCurve = new THREE.CubicBezierCurve3(
+            new THREE.Vector3(sx * TILE * 1.95, 0.18, TILE * 0.24),
+            new THREE.Vector3(sx * TILE * 1.05, 0.14, TILE * 0.34),
+            new THREE.Vector3(sx * TILE * 0.34, 0.11, TILE * 0.85),
+            new THREE.Vector3(sx * TILE * 0.22, 0.105, TILE * 1.55)
+          );
+          const slipPts = slipCurve.getPoints(16);
+          const slipMesh = this._buildRoadRibbon(slipPts, TILE * 0.46, 0.10, slipRampMat);
+          if (slipMesh) g.add(slipMesh);
         }
 
-        // 高速立交蓝色龙门架牌匾
-        const gantryL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.2, 6), this.annoMatLib.AnnoIron);
+        // 4D. 高速立交出口蓝色龙门架牌匾
+        const gxPos = TILE * 1.52;
+        const gantryL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.05, 6), this.annoMatLib.AnnoIron);
         const gantryR = gantryL.clone();
-        gantryL.position.set(TILE * 1.4, ic.py + 0.9, -TILE * 0.56);
-        gantryR.position.set(TILE * 1.4, ic.py + 0.9, TILE * 0.56);
+        gantryL.position.set(gxPos, 1.10, -TILE * 0.56);
+        gantryR.position.set(gxPos, 1.10, TILE * 0.56);
         const crossBar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.10, TILE * 1.24), this.annoMatLib.AnnoIron);
-        crossBar.position.set(TILE * 1.4, ic.py + 1.95, 0);
-        const board = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.52, TILE * 0.72), signBlueMat);
-        board.position.set(TILE * 1.4, ic.py + 1.88, 0);
+        crossBar.position.set(gxPos, 2.08, 0);
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.50, TILE * 0.72), signBlueMat);
+        board.position.set(gxPos, 2.00, 0);
         const txtLine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.09, TILE * 0.52), signWhiteMat);
-        txtLine.position.set(TILE * 1.4, ic.py + 1.92, 0);
+        txtLine.position.set(gxPos, 2.04, 0);
         g.add(gantryL, gantryR, crossBar, board, txtLine);
 
         this.roadGroup.add(g);
@@ -1085,13 +1209,13 @@ export class CityRenderer3D {
       this._addInstancedGLB('anno_tree_linden', boulevardTrees, this.roadGroup);
     }
 
-    // 7. 纪元风巨型 3D 环岛中央石砌喷泉/方尖碑纪念广场！
+    // 7. 纪元风 3D 环岛中央石砌喷泉/方尖碑（比例精准契合外圈双车道沥青环路，车辆绕行绝不穿模！）
     if (groups.roundabout.length) {
-      const curbGeo = new THREE.CylinderGeometry(0.56, 0.62, 0.24, 18);
-      const waterGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.08, 16);
-      const bushGeo = new THREE.CylinderGeometry(0.34, 0.40, 0.18, 14);
-      const obeliskGeo = new THREE.ConeGeometry(0.15, 1.05, 4);
-      const finialGeo = new THREE.SphereGeometry(0.09, 8, 8);
+      const curbGeo = new THREE.CylinderGeometry(0.36, 0.40, 0.20, 18);
+      const waterGeo = new THREE.CylinderGeometry(0.30, 0.30, 0.08, 16);
+      const bushGeo = new THREE.CylinderGeometry(0.22, 0.26, 0.16, 14);
+      const obeliskGeo = new THREE.ConeGeometry(0.11, 0.90, 4);
+      const finialGeo = new THREE.SphereGeometry(0.075, 8, 8);
 
       const curbInst = new THREE.InstancedMesh(curbGeo, this.annoMatLib.AnnoStoneTrim, groups.roundabout.length);
       const waterInst = new THREE.InstancedMesh(waterGeo, this.annoMatLib.AnnoWater, groups.roundabout.length);
@@ -1103,11 +1227,11 @@ export class CityRenderer3D {
       groups.roundabout.forEach((p, i) => {
         const wx = (p.x + 0.5) * TILE, wz = (p.y + 0.5) * TILE;
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
-        dummy.position.set(wx, p.py + 0.14, wz); dummy.updateMatrix(); curbInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 0.24, wz); dummy.updateMatrix(); waterInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 0.34, wz); dummy.updateMatrix(); bushInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 0.85, wz); dummy.updateMatrix(); obeliskInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wx, p.py + 1.42, wz); dummy.updateMatrix(); finialInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.12, wz); dummy.updateMatrix(); curbInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.21, wz); dummy.updateMatrix(); waterInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.30, wz); dummy.updateMatrix(); bushInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 0.76, wz); dummy.updateMatrix(); obeliskInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(wx, p.py + 1.25, wz); dummy.updateMatrix(); finialInst.setMatrixAt(i, dummy.matrix);
       });
       this.roadGroup.add(curbInst, waterInst, bushInst, obeliskInst, finialInst);
     }
@@ -1425,7 +1549,7 @@ export class CityRenderer3D {
       while (dA < -Math.PI * 2 - 0.15) dA += Math.PI * 2;
       const r0 = Math.hypot(p0.x - cx, p0.z - cz);
       const r2 = Math.hypot(p2.x - cx, p2.z - cz);
-      const rMid = 0.39;
+      const rMid = 0.35;
       const omt = 1 - t;
       const r = omt * omt * r0 + 2 * omt * t * rMid + t * t * r2;
       const dr = 2 * omt * (rMid - r0) + 2 * t * (r2 - rMid);
@@ -1475,7 +1599,7 @@ export class CityRenderer3D {
     const alive = new Set();
     const headlightsOn = this.atmosphere !== 'day';
     const slotAlpha = Math.min(1, dt * 8.5);
-    const yAlpha = Math.min(1, dt * 11.0);
+    const yAlpha = Math.min(1, dt * 14.0);
     const rotAlpha = Math.min(1, dt * 16.0);
 
     for (const v of this.sim.vehicles) {
@@ -1522,7 +1646,49 @@ export class CityRenderer3D {
       const tile = this.sim.grid[node.y][node.x];
       const lanes = Math.max(1, tile.lanes || 1);
       const targetSlot = 0.10 + ((lanes - 1 - v.lane + 0.5) / lanes) * 0.34;
-      const targetY = tile.isInterchange ? 1.24 : tile.roadType === 'overpass' ? 1.12 : tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
+
+      const outDir = this._dirFromNodes(node, nextNode) || v.dir || 'E';
+      const inDir = this._dirFromNodes(prevNode, node) || outDir;
+      const t = Math.max(0, Math.min(1, v.progress));
+
+      // 精准贴合立交跨线桥/斜坡引道/高架端坡与下穿地面的真实 3D 高程！
+      let targetY = tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
+      if (tile.isInterchange) {
+        const straightHW = (inDir === outDir) && (inDir === 'E' || inDir === 'W');
+        targetY = straightHW ? 1.19 : 0.12;
+      } else if (tile.roadType === 'highway') {
+        const rightIc = node.x + 1 < MAP_W && this.sim.grid[node.y][node.x + 1].isInterchange;
+        const leftIc = node.x - 1 >= 0 && this.sim.grid[node.y][node.x - 1].isInterchange;
+        const prev2 = v.idx > 1 ? v.path[v.idx - 2] : null;
+        const next2 = v.idx + 2 < v.path.length ? v.path[v.idx + 2] : null;
+        const staysOnHW = (!prevNode || prevNode.y === node.y) && (!nextNode || nextNode.y === node.y)
+          && (!prev2 || !this.sim.grid[prevNode.y][prevNode.x].isInterchange || prev2.y === node.y)
+          && (!next2 || !this.sim.grid[nextNode.y][nextNode.x].isInterchange || next2.y === node.y);
+        if (staysOnHW && rightIc && (inDir === 'E' || inDir === 'W')) {
+          const u = inDir === 'E' ? t : (1 - t);
+          targetY = 0.21 + (u * u * (3 - 2 * u)) * 0.98;
+        } else if (staysOnHW && leftIc && (inDir === 'E' || inDir === 'W')) {
+          const u = inDir === 'W' ? t : (1 - t);
+          targetY = 0.21 + (u * u * (3 - 2 * u)) * 0.98;
+        }
+      } else if (tile.roadType === 'overpass') {
+        const isV = (inDir === 'N' || inDir === 'S');
+        const prevOver = isV
+          ? (node.y > 0 && this.sim.grid[node.y - 1][node.x].roadType === 'overpass')
+          : (node.x > 0 && this.sim.grid[node.y][node.x - 1].roadType === 'overpass');
+        const nextOver = isV
+          ? (node.y < MAP_H - 1 && this.sim.grid[node.y + 1][node.x].roadType === 'overpass')
+          : (node.x < MAP_W - 1 && this.sim.grid[node.y][node.x + 1].roadType === 'overpass');
+        if (!prevOver && nextOver) {
+          const u = (inDir === 'E' || inDir === 'S') ? t : (1 - t);
+          targetY = 0.11 + (u * u * (3 - 2 * u)) * 1.01;
+        } else if (prevOver && !nextOver) {
+          const u = (inDir === 'W' || inDir === 'N') ? t : (1 - t);
+          targetY = 0.11 + (u * u * (3 - 2 * u)) * 1.01;
+        } else {
+          targetY = 1.12;
+        }
+      }
 
       // 变道偏移量与高架/桥梁坡度平滑插值，告别横移瞬移与上桥跳帧！
       const ud = g.userData;
@@ -1534,9 +1700,6 @@ export class CityRenderer3D {
         ud.visY += (targetY - ud.visY) * yAlpha;
       }
 
-      const outDir = this._dirFromNodes(node, nextNode) || v.dir || 'E';
-      const inDir = this._dirFromNodes(prevNode, node) || outDir;
-      const t = Math.max(0, Math.min(1, v.progress));
       const pose = this._evalVehicleCurve(node.x, node.y, inDir, outDir, ud.visSlot, t, tile.isRoundabout);
 
       const wx = pose.gx * TILE;
