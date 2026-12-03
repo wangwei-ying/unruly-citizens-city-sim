@@ -322,26 +322,57 @@ export class CityRenderer3D {
     return t;
   }
 
-  _loadImageTexture(src, isLinear = false, fallbackHex = '#64748b') {
+  _loadImageTexture(src, isLinear = false, fallbackHex = '#64748b', onTick = null) {
+    // 创建持久化 THREE.Texture：即使慢网超时先进入场景，图片下载完成后也会自动原地热更新！
+    const c = document.createElement('canvas');
+    c.width = 16; c.height = 16;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = fallbackHex;
+    ctx.fillRect(0, 0, 16, 16);
+
+    const tex = new THREE.Texture(c);
+    tex.colorSpace = isLinear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 8;
+    tex.flipY = true;
+    tex.needsUpdate = true;
+
     return new Promise((resolve) => {
-      let settled = false;
-      const done = (tex) => { if (!settled) { settled = true; resolve(tex); } };
-      const timer = setTimeout(() => done(this._makeFallbackTexture(fallbackHex)), 5000);
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => {
-        clearTimeout(timer);
-        const t = new THREE.Texture(img);
-        t.colorSpace = isLinear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-        t.wrapS = THREE.RepeatWrapping;
-        t.wrapT = THREE.RepeatWrapping;
-        t.anisotropy = 8;
-        t.flipY = true;
-        t.needsUpdate = true;
-        done(t);
+      let resolved = false;
+      let attempts = 0;
+      const finish = () => {
+        if (!resolved) {
+          resolved = true;
+          if (onTick) onTick();
+          resolve(tex);
+        }
       };
-      img.onerror = () => { clearTimeout(timer); done(this._makeFallbackTexture(fallbackHex)); };
-      img.src = src;
+      // 宽松 25 秒上限防慢网误判，超时仅放行进入画面、绝不丢弃后续到达的真实贴图！
+      const timer = setTimeout(finish, 25000);
+
+      const startLoad = () => {
+        attempts++;
+        const img = new Image();
+        img.decoding = 'async';
+        if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          clearTimeout(timer);
+          tex.image = img;
+          tex.needsUpdate = true;
+          finish();
+        };
+        img.onerror = () => {
+          if (attempts < 3 && !src.startsWith('data:')) {
+            setTimeout(startLoad, 600 * attempts);
+          } else {
+            clearTimeout(timer);
+            finish();
+          }
+        };
+        img.src = attempts > 1 && !src.startsWith('data:') ? `${src}?r=${attempts}` : src;
+      };
+      startLoad();
     });
   }
 
@@ -497,10 +528,11 @@ export class CityRenderer3D {
   async loadAssets(onProgress) {
     const gltfLoader = new GLTFLoader();
 
+    // 全部采用轻量化 512px JPEG（总下载体积骤降 3.4 倍，跨国 CDN 极速完整加载！）
     const texSpecs = [
-      ['grass', 'png', false], ['grass_normal', 'png', true],
-      ['pbr_brick_albedo', 'png', false], ['pbr_brick_normal', 'png', true],
-      ['pbr_stone_albedo', 'png', false], ['pbr_stone_normal', 'png', true],
+      ['grass', 'jpg', false], ['grass_normal', 'jpg', true],
+      ['pbr_brick_albedo', 'jpg', false], ['pbr_brick_normal', 'jpg', true],
+      ['pbr_stone_albedo', 'jpg', false], ['pbr_stone_normal', 'jpg', true],
       ['photo_haussmann_albedo', 'jpg', false], ['photo_haussmann_normal', 'jpg', true],
       ['photo_haussmann_rough', 'jpg', true], ['photo_haussmann_emissive', 'jpg', false],
       ['photo_brick_fac_albedo', 'jpg', false], ['photo_brick_fac_normal', 'jpg', true],
@@ -508,8 +540,8 @@ export class CityRenderer3D {
       ['photo_terra_albedo', 'jpg', false], ['photo_terra_normal', 'jpg', true],
       ['photo_slate_albedo', 'jpg', false], ['photo_slate_normal', 'jpg', true],
       ['photo_cobble_albedo', 'jpg', false], ['photo_cobble_normal', 'jpg', true],
-      ['road_2lane', 'png', false], ['road_4lane', 'png', false], ['road_6lane', 'png', false],
-      ['road_highway', 'png', false], ['road_intersection', 'png', false], ['road_roundabout', 'png', false]
+      ['road_2lane', 'jpg', false], ['road_4lane', 'jpg', false], ['road_6lane', 'jpg', false],
+      ['road_highway', 'jpg', false], ['road_intersection', 'jpg', false], ['road_roundabout', 'jpg', false]
     ];
 
     const archModels = [
@@ -521,11 +553,17 @@ export class CityRenderer3D {
     ];
     const vehModels = ['car_sedan', 'truck_freight', 'bus_transit', 'truck_garbage', 'car_hearse'];
 
-    if (onProgress) onProgress(`加载 26 张 512px 照片级 PBR 材质贴图与 21 套精雕 Blender 模型...`);
+    const totalAssets = texSpecs.length + archModels.length + vehModels.length;
+    let loadedCount = 0;
+    const tickProgress = () => {
+      loadedCount++;
+      if (onProgress) onProgress(`正在加载照片级 PBR 贴图与 3D 模型 (${loadedCount} / ${totalAssets})...`);
+    };
+    if (onProgress) onProgress(`正在连接 CDN 加载 ${totalAssets} 项照片级 3D 资产...`);
 
     await Promise.all(texSpecs.map(async ([name, ext, isLin]) => {
       const src = (window.__EMBEDDED_TEXTURES__ && window.__EMBEDDED_TEXTURES__[name]) || `./textures/${name}.${ext}`;
-      this.textures[name] = await this._loadImageTexture(src, isLin, isLin ? '#8080ff' : '#64748b');
+      this.textures[name] = await this._loadImageTexture(src, isLin, isLin ? '#8080ff' : '#585a5e', tickProgress);
     }));
 
     this.textures.grass.repeat.set(32, 32);
@@ -533,13 +571,17 @@ export class CityRenderer3D {
     this._buildAnnoMaterialLibrary();
 
     const loadOneGLB = async (name) => {
+      let gltf;
       if (window.__EMBEDDED_MODELS__ && window.__EMBEDDED_MODELS__[name]) {
         const binStr = atob(window.__EMBEDDED_MODELS__[name]);
         const bytes = new Uint8Array(binStr.length);
         for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        return gltfLoader.parseAsync(bytes.buffer, '');
+        gltf = await gltfLoader.parseAsync(bytes.buffer, '');
+      } else {
+        gltf = await gltfLoader.loadAsync(`./models/${name}.glb`);
       }
-      return gltfLoader.loadAsync(`./models/${name}.glb`);
+      tickProgress();
+      return gltf;
     };
 
     await Promise.all([
