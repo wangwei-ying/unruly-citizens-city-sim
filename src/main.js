@@ -93,6 +93,7 @@ document.querySelectorAll('[data-tool]').forEach(btn => {
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     activeTool = btn.dataset.tool;
+    renderer3d.setControlMode(activeTool === 'inspect');
   });
 });
 
@@ -191,13 +192,14 @@ function drawMiniMap() {
   document.getElementById('mm-coord').textContent = `(${focus.tx},${focus.ty}) ${focus.tx > 66 ? '东岸' : '西岸'}`;
 }
 
-// ---------------- 左键建城 / 查验 ----------------
+// ---------------- 左键建城 / 查验（查验模式左键拖动直接旋转视角，短按查验！） ----------------
 const domEl = renderer3d.renderer.domElement;
+let pointerDownPos = null;
 
 domEl.addEventListener('mousemove', (e) => {
   const hit = renderer3d.pickTile(e.clientX, e.clientY);
   if (!hit) { renderer3d.hoverMesh.visible = false; return; }
-  renderer3d.hoverMesh.visible = true;
+  renderer3d.hoverMesh.visible = activeTool !== 'inspect';
   renderer3d.hoverMesh.position.set((hit.tx + 0.5) * TILE, 0.22, (hit.ty + 0.5) * TILE);
   renderer3d.hoverMesh.material.color.setHex(activeTool === 'bulldoze' ? 0xef4444 : 0x38bdf8);
 
@@ -208,10 +210,11 @@ domEl.addEventListener('mousemove', (e) => {
 
 domEl.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
+  pointerDownPos = { x: e.clientX, y: e.clientY };
   const hit = renderer3d.pickTile(e.clientX, e.clientY);
   if (!hit) return;
   if (activeTool === 'inspect') {
-    inspectAt(hit.tx, hit.ty, hit.wx, hit.wz);
+    return; // 留待 mouseup 区分“短按查验”与“拖动旋转视角”
   } else if (ROAD_TYPES[activeTool]) {
     draggingRoadStart = { x: hit.tx, y: hit.ty };
   } else {
@@ -220,7 +223,16 @@ domEl.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('mouseup', (e) => {
-  if (e.button !== 0 || !draggingRoadStart) return;
+  if (e.button !== 0) return;
+  if (activeTool === 'inspect' && pointerDownPos) {
+    const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+    if (moved < 5) {
+      const hit = renderer3d.pickTile(e.clientX, e.clientY);
+      if (hit) inspectAt(hit.tx, hit.ty, hit.wx, hit.wz);
+    }
+  }
+  pointerDownPos = null;
+  if (!draggingRoadStart) return;
   const hit = renderer3d.pickTile(e.clientX, e.clientY);
   if (hit) sim.buildRoadLine(draggingRoadStart.x, draggingRoadStart.y, hit.tx, hit.ty, activeTool, false);
   draggingRoadStart = null;

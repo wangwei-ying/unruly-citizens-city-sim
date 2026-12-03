@@ -103,7 +103,7 @@ export class CityRenderer3D {
       new ResizeObserver(() => this.onResize()).observe(container);
     }
 
-    // OrbitControls
+    // OrbitControls（查验模式默认左键拖动旋转、右键平移、滚轮缩放；建造模式自动切为右键旋转、中键平移）
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
@@ -111,11 +111,10 @@ export class CityRenderer3D {
     this.controls.minDistance = 7;
     this.controls.maxDistance = 240;
     this.controls.target.set(58, 0, 48);
-    this.controls.mouseButtons = {
-      LEFT: null,
-      MIDDLE: THREE.MOUSE.PAN,
-      RIGHT: THREE.MOUSE.ROTATE
-    };
+    this.setControlMode(true);
+
+    // 禁止画布右键弹出浏览器菜单，确保右键拖动旋转/平移顺滑无干扰
+    this.renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
 
     // GLSL 大气散射天空穹顶
     this.skyMat = createSkyDomeMaterial();
@@ -1145,6 +1144,22 @@ export class CityRenderer3D {
     return { tx, ty, wx: hit.x, wz: hit.z };
   }
 
+  setControlMode(isInspect) {
+    if (isInspect) {
+      this.controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.ROTATE,
+        RIGHT: THREE.MOUSE.PAN
+      };
+    } else {
+      this.controls.mouseButtons = {
+        LEFT: null,
+        MIDDLE: THREE.MOUSE.PAN,
+        RIGHT: THREE.MOUSE.ROTATE
+      };
+    }
+  }
+
   updateCameraKeyboard(dt) {
     const speed = (34 + this.camera.position.y * 0.72) * dt;
     const forward = new THREE.Vector3();
@@ -1160,6 +1175,16 @@ export class CityRenderer3D {
       delta.normalize().multiplyScalar(speed);
       this.camera.position.add(delta);
       this.controls.target.add(delta);
+    }
+
+    // Q / E 键平滑 360° 水平旋转视角（笔记本触控板也能丝滑转镜头！）
+    let yaw = 0;
+    if (this.keys.KeyQ) yaw += 1.45 * dt;
+    if (this.keys.KeyE) yaw -= 1.45 * dt;
+    if (yaw !== 0) {
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      this.camera.position.copy(this.controls.target).add(offset);
     }
   }
 
