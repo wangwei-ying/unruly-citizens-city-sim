@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D 城市模拟器 × 自主 AI 市长 — Three.js + Blender (120×120)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body, #viewport { width: 100%; height: 100%; overflow: hidden; background: #0f172a; font-family: system-ui, -apple-system, sans-serif; color: #f1f5f9; }
+    .panel {
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .btn {
+      background: rgba(30, 41, 59, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #e2e8f0;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.12s;
+      white-space: nowrap;
+    }
+    .btn:hover { background: rgba(51, 65, 85, 0.95); border-color: #38bdf8; }
+    .btn.active { background: #0284c7; border-color: #38bdf8; color: #ffffff; font-weight: 700; }
+    .btn.ai-on { background: #059669; border-color: #34d399; color: #ffffff; font-weight: 700; }
+    .btn.danger.active { background: #dc2626; border-color: #f87171; }
+    select.btn { padding: 4px 6px; outline: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+    #topbar {
+      position: fixed; top: 8px; left: 10px; right: 10px; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 10px;
+    }
+    .stat-group { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 12px; }
+    .stat-item { display: flex; align-items: center; gap: 4px; }
+    .badge { padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    #right-panel {
+      position: fixed; top: 94px; right: 10px; width: 314px; z-index: 20;
+      padding: 10px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 7px;
+      max-height: calc(100vh - 168px); overflow-y: auto;
+    }
+    #inspector {
+      position: fixed; top: 94px; left: 10px; width: 310px; z-index: 20;
+      padding: 10px 12px; font-size: 12px; display: none;
+    }
+    #minimap-box {
+      position: fixed; bottom: 68px; left: 10px; z-index: 20;
+      padding: 7px 8px; display: flex; flex-direction: column; gap: 5px;
+    }
+    #minimap {
+      width: 156px; height: 156px; border-radius: 8px; cursor: crosshair;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      image-rendering: pixelated; background: #1e293b;
+    }
+    #toolbar {
+      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 20;
+      padding: 6px 10px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 97vw;
+    }
+    .sep { width: 1px; height: 20px; background: rgba(148, 163, 184, 0.25); margin: 0 2px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .box {
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 8px; padding: 6px 8px;
+    }
+    .bar-bg { height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); overflow: hidden; }
+    .bar-fill { height: 100%; transition: width 0.2s; }
+    .hotspot-btn {
+      width: 100%; text-align: left; padding: 4px 7px; border-radius: 7px;
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fecaca; font-size: 11px; cursor: pointer;
+    }
+    .hotspot-btn:hover { background: rgba(239, 68, 68, 0.28); }
+    #loading {
+      position: fixed; inset: 0; z-index: 50; background: #0f172a;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">
+    <div style="font-size:28px;">🏙️</div>
+    <div style="font-weight:700;font-size:15px;">正在加载 15 套写实 Blender 3D 模型与 120×120 大谷地...</div>
+    <div id="load-status" style="font-size:12px;color:#94a3b8;">初始化 120×120 (14,400格) 双岸跨河大地图</div>
+  </div>
+
+  <div id="viewport"></div>
+
+  <!-- 顶部栏：预设场景 + AI市长控制 + 实时遥测 + 光照/倍速 -->
+  <div id="topbar" class="panel">
+    <div class="stat-group">
+      <strong style="font-size:13px;">🏙️ 3D 城市模拟器 <span style="color:#38bdf8;font-size:11px;">120×120</span></strong>
+      <div style="display:flex;gap:4px;">
+        <button class="btn active" data-preset="classic_jam">🔥 单口堵车城</button>
+        <button class="btn" data-preset="blank_valley">🌱 空白开荒(AI跨河建城)</button>
+        <button class="btn" data-preset="optimized_city">✅ 双岸跨河示范</button>
+      </div>
+      <div class="sep"></div>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <button id="btn-ai-toggle" class="btn ai-on">🤖 AI市长: 托管中</button>
+        <select id="sel-mayor" class="btn" title="切换AI市长性格">
+          <option value="azhe">🤓 严谨阿哲(环岛/公交/东岸)</option>
+          <option value="xiaowang">👦 萌新小王(密网格易堵)</option>
+          <option value="laozhou">💼 扩张老周(双岸狂飙)</option>
+        </select>
+        <button id="btn-focus-ai" class="btn" style="border-color:#38bdf8;color:#7dd3fc;">📍 定位AI</button>
+      </div>
+    </div>
+
+    <div class="stat-group mono">
+      <div class="stat-item">👥 <span id="st-pop">0</span></div>
+      <div class="stat-item">💰 <span id="st-cash">¥42,000</span> <span id="st-cf" style="color:#34d399;">+¥0</span></div>
+      <div class="stat-item">🚦 <span id="st-flow" class="badge" style="background:#059669;">100%</span></div>
+      <div class="stat-item">🚗 <span id="st-veh">0</span>(<span id="st-jam" style="color:#f87171;">堵0</span>)</div>
+      <div class="stat-item">⚡ <span id="st-mw">0/0MW</span></div>
+      <div class="stat-item">🏚️废 <span id="st-ab">0</span></div>
+      <div class="stat-item">🕒 <span id="st-clock">08:00</span></div>
+    </div>
+
+    <div style="display:flex;gap:4px;">
+      <button id="btn-postfx" class="btn active" title="开关实时 GTAO 环境光遮蔽 + Bloom 电影后处理">✨ 电影画质</button>
+      <button id="btn-atmo" class="btn" title="循环切换 ☀️晴天 / 🌇黄昏 / 🌙夜景 GLSL大气与亮灯着色器">☀️ 晴天</button>
+      <button id="btn-heatmap" class="btn">🔥 热力图</button>
+      <button id="btn-sp0" class="btn">⏸</button>
+      <button id="btn-sp1" class="btn active">1x</button>
+      <button id="btn-sp2" class="btn">2x</button>
+      <button id="btn-sp4" class="btn">4x</button>
+    </div>
+  </div>
+
+  <!-- 左上角查验卡片（点击车辆/建筑/道路弹出） -->
+  <div id="inspector" class="panel">
+    <div class="row" style="border-bottom:1px solid rgba(148,163,184,0.2);padding-bottom:5px;margin-bottom:6px;">
+      <strong id="insp-title" style="color:#38bdf8;">查验详情</strong>
+      <button id="insp-close" class="btn" style="padding:2px 6px;">✕</button>
+    </div>
+    <div id="insp-body" class="mono" style="font-size:11px;line-height:1.6;color:#cbd5e1;"></div>
+  </div>
+
+  <!-- 左下角 120×120 交互雷达小地图（点击/拖动即飞镜） -->
+  <div id="minimap-box" class="panel">
+    <div class="row" style="font-size:11px;">
+      <strong style="color:#7dd3fc;">🗺️ 全城雷达</strong>
+      <span id="mm-coord" class="mono" style="color:#94a3b8;">西岸/东岸</span>
+    </div>
+    <canvas id="minimap" width="120" height="120" title="点击或拖动小地图快速飞镜"></canvas>
+    <div style="font-size:10px;color:#94a3b8;display:flex;justify-content:space-between;">
+      <span>🟢住 🔵商 🟠工</span>
+      <span>🔴堵车 🩵AI</span>
+    </div>
+  </div>
+
+  <!-- 右侧面板：🧠 AI 市长透明决策大脑 + 车流统计 + 堵车热点 -->
+  <div id="right-panel" class="panel">
+    <div class="row">
+      <strong style="color:#38bdf8;">🧠 AI 市长实时大脑</strong>
+      <span id="ai-phase" class="badge" style="background:#0284c7;">诊断中</span>
+    </div>
+
+    <div id="ai-quote" class="box" style="font-size:11px;color:#e2e8f0;line-height:1.45;">
+      “俯瞰 120×120 双河谷地，开始全局规划！”
+    </div>
+
+    <!-- RCI 真实需求条 -->
+    <div class="box" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px;">
+      <div>
+        <div class="row"><span>🏠住宅</span><b id="dem-r" class="mono">60</b></div>
+        <div class="bar-bg"><div id="bar-dr" class="bar-fill" style="width:60%;background:#22c55e;"></div></div>
+      </div>
+      <div>
+        <div class="row"><span>🏪商业</span><b id="dem-c" class="mono">40</b></div>
+        <div class="bar-bg"><div id="bar-dc" class="bar-fill" style="width:40%;background:#38bdf8;"></div></div>
+      </div>
+      <div>
+        <div class="row"><span>🏭工业</span><b id="dem-i" class="mono">40</b></div>
+        <div class="bar-bg"><div id="bar-di" class="bar-fill" style="width:40%;background:#f59e0b;"></div></div>
+      </div>
+    </div>
+
+    <!-- 当前立项蓝图 & 资金/施工进度 -->
+    <div class="box" style="display:flex;flex-direction:column;gap:4px;">
+      <div class="row">
+        <strong id="ai-proj-name" style="color:#7dd3fc;font-size:11px;">等待首个诊断周期...</strong>
+        <span id="ai-proj-prog" class="mono" style="font-size:11px;color:#34d399;">--</span>
+      </div>
+      <div id="ai-proj-reason" style="font-size:11px;color:#94a3b8;">扫描全城电力、环岛、公交、跨河扩张与 RCI 需求</div>
+      <div class="bar-bg"><div id="ai-proj-bar" class="bar-fill" style="width:0%;background:#38bdf8;"></div></div>
+    </div>
+
+    <!-- Top 3 实时诊断评分队列 -->
+    <div style="display:flex;flex-direction:column;gap:3px;">
+      <div style="font-size:11px;color:#94a3b8;">诊断优先级队列（分数最高者立项）：</div>
+      <div id="ai-diag-list" class="mono" style="display:flex;flex-direction:column;gap:3px;font-size:11px;"></div>
+    </div>
+
+    <!-- 15 秒工程效果复盘 + 最近完工播报 -->
+    <div id="ai-audit" class="box" style="font-size:11px;color:#cbd5e1;line-height:1.4;">
+      📊 工程复盘：尚无已完工项目
+    </div>
+    <div id="ai-log-list" class="mono" style="display:flex;flex-direction:column;gap:2px;font-size:10px;color:#94a3b8;"></div>
+
+    <!-- 车流来源（含公交大巴减流） -->
+    <div style="border-top:1px solid rgba(148,163,184,0.2);padding-top:6px;">
+      <div class="row" style="margin-bottom:4px;">
+        <strong style="color:#94a3b8;font-size:11px;">📊 真实车流来源与公交分流</strong>
+        <span id="ai-builds-cnt" class="mono" style="font-size:11px;color:#38bdf8;">AI完工:0项</span>
+      </div>
+      <div id="source-list" class="mono" style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:#cbd5e1;"></div>
+    </div>
+
+    <!-- Top 堵车热点 -->
+    <div style="border-top:1px solid rgba(148,163,184,0.2);padding-top:6px;">
+      <div class="row" style="margin-bottom:4px;">
+        <strong style="color:#f87171;font-size:11px;">🚨 堵车热点 (点击飞镜)</strong>
+        <span id="st-despawn" class="mono" style="font-size:11px;color:#fca5a5;">消失:0</span>
+      </div>
+      <div id="hotspot-list" style="display:flex;flex-direction:column;gap:3px;"></div>
+    </div>
+  </div>
+
+  <!-- 底部手动建造工具栏 -->
+  <div id="toolbar" class="panel">
+    <button class="btn active" data-tool="inspect">🔍 查验</button>
+    <div class="sep"></div>
+    <button class="btn" data-tool="road2">🛣️ 2车道</button>
+    <button class="btn" data-tool="road4">🛣️ 4车道</button>
+    <button class="btn" data-tool="road6">🛣️ 6车道</button>
+    <button class="btn" data-tool="highway">🛣️ 高速</button>
+    <button class="btn" data-tool="roundabout" title="点击交叉口改建为无红绿灯 3D 环岛 (¥420)">🔄 环岛</button>
+    <button class="btn" data-tool="light">🚥 信号灯</button>
+    <div class="sep"></div>
+    <button class="btn" data-tool="zoneR">🏠 住宅</button>
+    <button class="btn" data-tool="zoneC">🏪 商业</button>
+    <button class="btn" data-tool="zoneI">🏭 工业</button>
+    <div class="sep"></div>
+    <button class="btn" data-tool="S_POWER">⚡ 电厂</button>
+    <button class="btn" data-tool="S_TRASH">🗑️ 垃圾</button>
+    <button class="btn" data-tool="S_DEATH">⚰️ 火葬</button>
+    <button class="btn" data-tool="S_BUS" title="建设公交总站，上线实体公交车并减少私家车 (¥1800)">🚌 公交</button>
+    <button class="btn" data-tool="P">🌳 公园</button>
+    <div class="sep"></div>
+    <button class="btn danger" data-tool="bulldoze">🚜 拆除</button>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
