@@ -939,8 +939,9 @@ export class CityRenderer3D {
           const key = `${t.roadType}_${isV ? 'V' : 'H'}`;
           if (groups[key]) groups[key].push({ x, y, py });
 
-          // 3D 立体凸起石砌人行道（贴在 2/4/6 车道道路两侧！）
-          if (!t.isBridge && t.roadType !== 'highway' && t.roadType !== 'road_ped') {
+          // 3D 立体凸起石砌人行道（贴在 2/4/6 车道道路两侧；立交匝道汇入口 (x, y-1为立交) 留空让沥青匝道无障碍并入！）
+          const belowIc = y > 0 && this.sim.grid[y - 1][x].isInterchange;
+          if (!t.isBridge && !belowIc && t.roadType !== 'highway' && t.roadType !== 'road_ped') {
             sidewalkStrips.push({ x, y, py, isV });
             if ((x + y) % 3 === 0) pedWalkTiles.push({ x, y, py, isV, isInter: false });
           } else if (t.roadType === 'road_ped') {
@@ -953,9 +954,9 @@ export class CityRenderer3D {
           }
 
           // 主干道与跨河石桥：欧式复古路灯 + 林荫行道树！
-          if ((t.lanes >= 2 || t.isBridge || t.roadType === 'road_ped') && ((x + y) % 4 === 0)) {
+          if ((t.lanes >= 2 || t.isBridge || t.roadType === 'road_ped') && !belowIc && ((x + y) % 4 === 0)) {
             lampPosts.push({ x, y, py, isV });
-          } else if (!t.isBridge && t.roadType !== 'highway' && (t.lanes >= 2 || t.roadType === 'road_ped') && ((x + y) % 4 === 2)) {
+          } else if (!t.isBridge && !belowIc && t.roadType !== 'highway' && (t.lanes >= 2 || t.roadType === 'road_ped') && ((x + y) % 4 === 2)) {
             const off = TILE * 0.44;
             boulevardTrees.push({
               x: (x + 0.5) * TILE + (isV ? -off : 0),
