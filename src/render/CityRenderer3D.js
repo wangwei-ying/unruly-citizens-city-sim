@@ -1388,14 +1388,102 @@ export class CityRenderer3D {
     this.smokeInst.instanceMatrix.needsUpdate = true;
   }
 
-  syncVehicles() {
+  _dirFromNodes(a, b) {
+    if (!a || !b) return null;
+    if (b.x > a.x) return 'E';
+    if (b.x < a.x) return 'W';
+    if (b.y > a.y) return 'S';
+    if (b.y < a.y) return 'N';
+    return null;
+  }
+
+  // 计算车辆在格子 (nx, ny) 内任意时刻 t∈[0,1] 的 C1 连续平滑世界轨迹与朝向（彻底消除拐弯瞬移！）
+  _evalVehicleCurve(nx, ny, inDir, outDir, s, t, isRoundabout) {
+    const entryPt = (d) => {
+      if (d === 'E') return { x: nx, z: ny + 0.5 + s, vx: 1, vz: 0 };
+      if (d === 'W') return { x: nx + 1, z: ny + 0.5 - s, vx: -1, vz: 0 };
+      if (d === 'S') return { x: nx + 0.5 - s, z: ny, vx: 0, vz: 1 };
+      return { x: nx + 0.5 + s, z: ny + 1, vx: 0, vz: -1 }; // N
+    };
+    const exitPt = (d) => {
+      if (d === 'E') return { x: nx + 1, z: ny + 0.5 + s, vx: 1, vz: 0 };
+      if (d === 'W') return { x: nx, z: ny + 0.5 - s, vx: -1, vz: 0 };
+      if (d === 'S') return { x: nx + 0.5 - s, z: ny + 1, vx: 0, vz: 1 };
+      return { x: nx + 0.5 + s, z: ny, vx: 0, vz: -1 }; // N
+    };
+
+    const p0 = entryPt(inDir);
+    const p2 = exitPt(outDir);
+
+    // 1. 3D 环岛格：所有车（含直行/左转/右转）沿中央喷泉石台外圈逆时针丝滑绕行！
+    if (isRoundabout) {
+      const cx = nx + 0.5, cz = ny + 0.5;
+      const a0 = Math.atan2(p0.z - cz, p0.x - cx);
+      const a2 = Math.atan2(p2.z - cz, p2.x - cx);
+      let dA = a2 - a0;
+      while (dA > -0.15) dA -= Math.PI * 2;
+      while (dA < -Math.PI * 2 - 0.15) dA += Math.PI * 2;
+      const r0 = Math.hypot(p0.x - cx, p0.z - cz);
+      const r2 = Math.hypot(p2.x - cx, p2.z - cz);
+      const rMid = 0.39;
+      const omt = 1 - t;
+      const r = omt * omt * r0 + 2 * omt * t * rMid + t * t * r2;
+      const dr = 2 * omt * (rMid - r0) + 2 * t * (r2 - rMid);
+      const a = a0 + dA * t;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const gx = cx + r * ca;
+      const gz = cz + r * sa;
+      const dx = dr * ca - r * sa * dA;
+      const dz = dr * sa + r * ca * dA;
+      return { gx, gz, rotY: Math.atan2(-dz, dx) };
+    }
+
+    // 2. 直行格：精准线性平滑推进
+    if (inDir === outDir) {
+      const gx = p0.x + (p2.x - p0.x) * t;
+      const gz = p0.z + (p2.z - p0.z) * t;
+      return { gx, gz, rotY: Math.atan2(-p0.vz, p0.vx) };
+    }
+
+    // 3. 180° 掉头格：三次贝塞尔平滑圆弧掉头
+    const isUTurn = (inDir === 'E' && outDir === 'W') || (inDir === 'W' && outDir === 'E')
+      || (inDir === 'S' && outDir === 'N') || (inDir === 'N' && outDir === 'S');
+    if (isUTurn) {
+      const c1x = p0.x + p0.vx * 0.55, c1z = p0.z + p0.vz * 0.55;
+      const c2x = p2.x - p2.vx * 0.55, c2z = p2.z - p2.vz * 0.55;
+      const omt = 1 - t;
+      const gx = omt * omt * omt * p0.x + 3 * omt * omt * t * c1x + 3 * omt * t * t * c2x + t * t * t * p2.x;
+      const gz = omt * omt * omt * p0.z + 3 * omt * omt * t * c1z + 3 * omt * t * t * c2z + t * t * t * p2.z;
+      const dx = 3 * omt * omt * (c1x - p0.x) + 6 * omt * t * (c2x - c1x) + 3 * t * t * (p2.x - c2x);
+      const dz = 3 * omt * omt * (c1z - p0.z) + 6 * omt * t * (c2z - c1z) + 3 * t * t * (p2.z - c2z);
+      return { gx, gz, rotY: Math.atan2(-dz, dx) };
+    }
+
+    // 4. 90° 左转/右转格：入线与出线交点作控制点的二次贝塞尔曲线（边界位置与切线 100% C1 连续！）
+    const inHoriz = (inDir === 'E' || inDir === 'W');
+    const c1x = inHoriz ? p2.x : p0.x;
+    const c1z = inHoriz ? p0.z : p2.z;
+    const omt = 1 - t;
+    const gx = omt * omt * p0.x + 2 * omt * t * c1x + t * t * p2.x;
+    const gz = omt * omt * p0.z + 2 * omt * t * c1z + t * t * p2.z;
+    const dx = 2 * omt * (c1x - p0.x) + 2 * t * (p2.x - c1x);
+    const dz = 2 * omt * (c1z - p0.z) + 2 * t * (p2.z - c1z);
+    return { gx, gz, rotY: Math.atan2(-dz, dx) };
+  }
+
+  syncVehicles(dt = 0.016) {
     const alive = new Set();
     const headlightsOn = this.atmosphere !== 'day';
+    const slotAlpha = Math.min(1, dt * 8.5);
+    const yAlpha = Math.min(1, dt * 11.0);
+    const rotAlpha = Math.min(1, dt * 16.0);
 
     for (const v of this.sim.vehicles) {
       alive.add(v.id);
       let g = this.vehMeshes.get(v.id);
+      let isNew = false;
       if (!g) {
+        isNew = true;
         const proto = this.models[v.model] || this.models.car_sedan;
         g = new THREE.Group();
         const body = proto.clone(true);
@@ -1429,18 +1517,42 @@ export class CityRenderer3D {
 
       const node = v.path[v.idx];
       if (!node) continue;
+      const prevNode = v.idx > 0 ? v.path[v.idx - 1] : null;
+      const nextNode = v.idx + 1 < v.path.length ? v.path[v.idx + 1] : null;
       const tile = this.sim.grid[node.y][node.x];
       const lanes = Math.max(1, tile.lanes || 1);
-      const slot = 0.10 + ((lanes - 1 - v.lane + 0.5) / lanes) * 0.34;
-      let gx = node.x + 0.5, gz = node.y + 0.5, rotY = 0;
-      if (v.dir === 'E') { gx = node.x + v.progress; gz = node.y + 0.5 + slot; rotY = 0; }
-      else if (v.dir === 'W') { gx = node.x + (1 - v.progress); gz = node.y + 0.5 - slot; rotY = Math.PI; }
-      else if (v.dir === 'S') { gx = node.x + 0.5 - slot; gz = node.y + v.progress; rotY = -Math.PI / 2; }
-      else if (v.dir === 'N') { gx = node.x + 0.5 + slot; gz = node.y + (1 - v.progress); rotY = Math.PI / 2; }
+      const targetSlot = 0.10 + ((lanes - 1 - v.lane + 0.5) / lanes) * 0.34;
+      const targetY = tile.isInterchange ? 1.24 : tile.roadType === 'overpass' ? 1.12 : tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
 
-      const py = tile.isInterchange ? 1.24 : tile.roadType === 'overpass' ? 1.12 : tile.isBridge ? 0.48 : (tile.roadType === 'highway' ? 0.21 : 0.11);
-      g.position.set(gx * TILE, py, gz * TILE);
-      g.rotation.y = rotY;
+      // 变道偏移量与高架/桥梁坡度平滑插值，告别横移瞬移与上桥跳帧！
+      const ud = g.userData;
+      if (isNew || ud.visSlot === undefined) {
+        ud.visSlot = targetSlot;
+        ud.visY = targetY;
+      } else {
+        ud.visSlot += (targetSlot - ud.visSlot) * slotAlpha;
+        ud.visY += (targetY - ud.visY) * yAlpha;
+      }
+
+      const outDir = this._dirFromNodes(node, nextNode) || v.dir || 'E';
+      const inDir = this._dirFromNodes(prevNode, node) || outDir;
+      const t = Math.max(0, Math.min(1, v.progress));
+      const pose = this._evalVehicleCurve(node.x, node.y, inDir, outDir, ud.visSlot, t, tile.isRoundabout);
+
+      const wx = pose.gx * TILE;
+      const wz = pose.gz * TILE;
+      if (isNew) {
+        g.position.set(wx, ud.visY, wz);
+        g.rotation.y = pose.rotY;
+      } else {
+        g.position.set(wx, ud.visY, wz);
+        // 最短弧角度平滑跟随（防止往返折返时车头生硬 180° 瞬切）
+        let diff = pose.rotY - g.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        g.rotation.y += diff * rotAlpha;
+      }
+
       const br = g.getObjectByName('BrakeLight');
       if (br) br.visible = v.stopped;
       const hd = g.getObjectByName('HeadLight');
@@ -1553,13 +1665,25 @@ export class CityRenderer3D {
   _sampleTrackPose(path, dist) {
     const clamped = Math.max(0, Math.min(path.length - 1.001, dist));
     const idx = Math.floor(clamped);
-    const frac = clamped - idx;
-    const a = path[idx], b = path[Math.min(path.length - 1, idx + 1)];
-    const x = (a.x + (b.x - a.x) * frac + 0.5) * TILE;
-    const z = (a.y + (b.y - a.y) * frac + 0.5) * TILE;
-    const rotY = Math.atan2(-(b.y - a.y), b.x - a.x);
-    const tile = this.sim.grid[a.y][a.x];
-    return { x, z, rotY, isBridge: tile.terrain === 'water' };
+    const t = clamped - idx;
+    const cur = path[idx];
+    const prev = idx > 0 ? path[idx - 1] : null;
+    const next = idx + 1 < path.length ? path[idx + 1] : null;
+    // 以当前格入边中点 P0、格心 P1、出边中点 P2 构成二次贝塞尔圆弧（直轨为直线，拐弯处丝滑弧线！）
+    const p1x = cur.x + 0.5, p1z = cur.y + 0.5;
+    const p0x = prev ? (prev.x + cur.x) * 0.5 + 0.5 : (next ? p1x - (next.x - cur.x) * 0.5 : p1x);
+    const p0z = prev ? (prev.y + cur.y) * 0.5 + 0.5 : (next ? p1z - (next.y - cur.y) * 0.5 : p1z);
+    const p2x = next ? (cur.x + next.x) * 0.5 + 0.5 : (prev ? p1x + (cur.x - prev.x) * 0.5 : p1x);
+    const p2z = next ? (cur.y + next.y) * 0.5 + 0.5 : (prev ? p1z + (cur.y - prev.y) * 0.5 : p1z);
+
+    const omt = 1 - t;
+    const gx = omt * omt * p0x + 2 * omt * t * p1x + t * t * p2x;
+    const gz = omt * omt * p0z + 2 * omt * t * p1z + t * t * p2z;
+    const dx = 2 * omt * (p1x - p0x) + 2 * t * (p2x - p1x);
+    const dz = 2 * omt * (p1z - p0z) + 2 * t * (p2z - p1z);
+    const rotY = Math.atan2(-dz, dx);
+    const tile = this.sim.grid[cur.y][cur.x];
+    return { x: gx * TILE, z: gz * TILE, rotY, isBridge: tile.terrain === 'water' };
   }
 
   // 实体 4 节编组 3D 城际火车 + 地下 3 节发光地铁列车！
@@ -1886,7 +2010,7 @@ export class CityRenderer3D {
 
     this._updateSmoke(this.elapsed);
     this._updatePedestrians(this.elapsed);
-    this.syncVehicles();
+    this.syncVehicles(dt);
     this.syncTrains();
     if (this.showHeatmap) this.syncHeatmap();
     this.syncAiMayor(mayor, dt);
